@@ -110,6 +110,27 @@ td.num,th.num{text-align:end;font-variant-numeric:tabular-nums}
 .barra-tiempo{width:min(100%,340px);height:8px;background:var(--linea);border-radius:99px;overflow:hidden}
 .barra-tiempo div{height:100%;width:100%;background:var(--acento);transition:width .25s linear}
 .k-listo .palomita{font-size:96px;line-height:1;color:var(--ok);font-weight:700}
+.qr-caja.grande{width:min(100%,460px,62vh)}
+.k-qr .barra-tiempo{width:min(100%,460px)}
+.k-aviso{width:min(100%,460px);padding:12px 16px;border-radius:8px;font-size:20px;background:var(--fila);border:2px solid var(--ok)}
+.k-aviso.sale{border-color:var(--acento)}
+.k-sub{margin:8px 0 0;font-size:15px;color:var(--suave);font-weight:600}
+.k-recientes{list-style:none;margin:0;padding:0;width:min(100%,460px);display:grid;gap:6px;text-align:start}
+.k-recientes li{display:flex;justify-content:space-between;gap:10px;padding:8px 12px;border-radius:6px;background:var(--fila)}
+.k-recientes li.entra{border-left:4px solid var(--ok)}.k-recientes li.sale{border-left:4px solid var(--acento)}
+.k-recientes li span{color:var(--suave)}
+.k-demo{border-top:1px dashed var(--linea);padding-top:10px;width:100%}
+.resultado{position:fixed;inset:0;z-index:60;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.55)}
+.r-caja{background:var(--panel);border-radius:14px;padding:clamp(20px,5vw,40px);width:min(100%,460px);text-align:center;display:grid;gap:10px;border-top:10px solid var(--ok)}
+.resultado.mal .r-caja{border-top-color:#c0392b}
+.r-icono{font-size:88px;line-height:1;font-weight:700;color:var(--ok)}
+.resultado.mal .r-icono{color:#c0392b}
+.r-caja h2{margin:0;font-size:clamp(26px,7vw,34px)}
+.r-caja p{margin:0;font-size:19px;line-height:1.5}
+.r-caja p b{font-size:30px}
+.escaner{position:relative;width:min(100%,420px);aspect-ratio:1;background:#000;border-radius:10px;overflow:hidden;margin:0 auto}
+.escaner video{width:100%;height:100%;object-fit:cover}
+.escaner .mira{position:absolute;inset:18%;border:3px solid rgba(255,255,255,.85);border-radius:12px;box-shadow:0 0 0 999px rgba(0,0,0,.25)}
 
 #modal{position:fixed;inset:0;background:#0007;display:grid;place-items:center;padding:16px;z-index:40}
 #modal[hidden]{display:none}

@@ -5,23 +5,50 @@ import * as T from './tiempo.js';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const E = { api: null, user: null, perfil: null, cfg: null, vista: 'reloj', recuperando: false, tick: null, perfiles: [], reg: null, hist: null, kiosco: null, pase: null, presTimer: null, presAbierto: null };
+const E = { api: null, user: null, perfil: null, cfg: null, vista: 'reloj', recuperando: false, tick: null, perfiles: [], reg: null, hist: null, kiosco: null, codigo: null, presTimer: null, presAbierto: null };
 // Almacenamiento seguro (algunos navegadores lo bloquean).
 const guardado = {
   leer(tipo, k) { try { return window[tipo].getItem(k); } catch { return null; } },
   poner(tipo, k, v) { try { v == null ? window[tipo].removeItem(k) : window[tipo].setItem(k, v); } catch { /* sin almacenamiento */ } },
 };
-const LLAVE_KIOSCO = 'asistencia-kiosco', LLAVE_PASE = 'asistencia-pase';
-function ponerPase(v) { E.pase = v || null; guardado.poner('sessionStorage', LLAVE_PASE, E.pase); }
-// El QR del kiosco abre la app con #pase=<32 caracteres>. Se toma y se limpia de la barra.
-function leerPaseDeDireccion() {
-  const m = /^#pase=([0-9a-f]{32})$/i.exec(location.hash);
-  if (m) {
-    ponerPase(m[1].toLowerCase());
-    try { history.replaceState(null, '', location.pathname + location.search); } catch { /* sin historial */ }
-  } else {
-    E.pase = guardado.leer('sessionStorage', LLAVE_PASE);
+const LLAVE_KIOSCO = 'asistencia-kiosco', LLAVE_CODIGO = 'asistencia-codigo', LLAVE_CELULAR = 'asistencia-celular';
+// Código del QR de la entrada. Llega en la dirección (?t=...) al escanear con la cámara.
+function ponerCodigo(v) {
+  E.codigo = v || null;
+  guardado.poner('sessionStorage', LLAVE_CODIGO, E.codigo ? JSON.stringify({ c: E.codigo, t: Date.now() }) : null);
+}
+const codigoDeTexto = (texto) => {
+  const t = String(texto || '').trim();
+  if (/^[0-9a-f]{32}$/i.test(t)) return t.toLowerCase();
+  try { const v = new URL(t).searchParams.get('t'); if (/^[0-9a-f]{32}$/i.test(v || '')) return v.toLowerCase(); } catch { /* no es dirección */ }
+  return null;
+};
+function leerCodigoDeDireccion() {
+  let params;
+  try { params = new URLSearchParams(location.search); } catch { params = new URLSearchParams(); }
+  const c = codigoDeTexto(params.get('t'));
+  if (params.has('t')) {
+    params.delete('t');
+    const q = params.toString();
+    try { history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + location.hash); } catch { /* sin historial */ }
   }
+  if (c) return ponerCodigo(c);
+  try {
+    const g = JSON.parse(guardado.leer('sessionStorage', LLAVE_CODIGO));
+    if (g && Date.now() - g.t < 3 * 60000) { E.codigo = g.c; return; }
+  } catch { /* nada guardado */ }
+  ponerCodigo(null);
+}
+// Identificador de este celular: se crea una vez y se guarda en el navegador.
+function idCelular() {
+  if (E.api?.demo) return 'demo-celular-de-' + (E.user?.id || 'nadie');
+  let v = guardado.leer('localStorage', LLAVE_CELULAR);
+  if (!/^[0-9a-f]{32}$/.test(v || '')) {
+    const a = new Uint8Array(16); crypto.getRandomValues(a);
+    v = [...a].map((b) => b.toString(16).padStart(2, '0')).join('');
+    guardado.poner('localStorage', LLAVE_CELULAR, v);
+  }
+  return v;
 }
 const tz = () => E.cfg?.zona_horaria || 'America/Mexico_City';
 const esAdmin = () => E.perfil?.rol === 'admin' && E.perfil?.activo;
@@ -86,9 +113,8 @@ function confirmar(texto, etiqueta = 'Sí, borrar') {
 
 // ------------------------------------------------------------ arranque
 async function iniciar() {
-  leerPaseDeDireccion();
+  leerCodigoDeDireccion();
   E.kiosco = guardado.leer('localStorage', LLAVE_KIOSCO);
-  window.addEventListener('hashchange', () => { if (/^#pase=/.test(location.hash)) { leerPaseDeDireccion(); if (!E.kiosco) render(); } });
   try {
     E.api = await crearApi();
   } catch (e) {
@@ -147,7 +173,7 @@ function vistaAcceso(app, modo = 'entrar') {
         <button type="button" data-demo="u2">Entrar como trabajador (Luis)</button>
         <button type="button" data-demo="u3">Entrar como trabajadora (María)</button>
         <button type="button" id="kiosco-demo">Abrir la pantalla de kiosco</button>
-        <p class="nota">La pantalla de kiosco es la que va en la entrada: el trabajador toca su nombre y escanea el QR con su teléfono.</p>
+        <p class="nota">La pantalla de kiosco va en la entrada: muestra un QR que cambia cada 30 segundos y cada quien lo escanea con su celular.</p>
       </form>`
     : `<form id="f" novalidate>
         <h2>${titulos[modo]}</h2>
@@ -167,7 +193,7 @@ function vistaAcceso(app, modo = 'entrar') {
       <div class="grande" id="hora-acceso">--:--</div><div id="dia-acceso" style="text-transform:capitalize"></div>
       <p style="opacity:.75">Registro de entradas y salidas</p></div>
     ${formulario}</div>`;
-  if (E.pase) $('#f').insertAdjacentHTML('afterbegin', '<p class="panel" style="border-color:var(--acento)"><b>QR recibido.</b> Entra con tu cuenta para marcar; el QR dura 60 segundos.</p>');
+  if (E.codigo && !E.api.demo) $('#f').insertAdjacentHTML('afterbegin', '<p class="panel" style="border-color:var(--acento)"><b>QR recibido.</b> Entra con tu cuenta y tu entrada o salida se registra sola. Si tardas más de medio minuto, vuelve a escanear el QR de la pantalla.</p>');
   enlazarDemo();
   if ($('#kiosco-demo')) $('#kiosco-demo').onclick = () => activarKiosco(E.api.llaveDemo);
   if ($('#usar-kiosco')) $('#usar-kiosco').onclick = () => modal(`<h3>Pantalla de kiosco</h3>
@@ -176,7 +202,7 @@ function vistaAcceso(app, modo = 'entrar') {
       <div class="fila-acciones"><button class="primario" id="ok-llave">Activar</button><button data-cerrar>Cancelar</button></div>`,
   (caja, cerrar) => { $('#ok-llave', caja).onclick = (ev) => intentar(async () => {
     const llave = $('#llave', caja).value.trim();
-    await E.api.kioscoTrabajadores(llave);   // valida la llave
+    await E.api.kioscoCodigo(llave);   // valida la llave
     cerrar(); activarKiosco(llave);
   }, ev.currentTarget); });
   E.tick = () => { const n = new Date(); $('#hora-acceso').textContent = T.horaHM(n, tz()); $('#dia-acceso').textContent = T.fechaLarga(n, tz()); };
@@ -249,6 +275,18 @@ function marco(app) {
 // ------------------------------------------------------------ reloj (marcar)
 async function vistaReloj(main) {
   const zona = tz();
+  // Si llegó con el QR de la entrada, marca solo (el servidor decide si es entrada o salida).
+  if (E.codigo) {
+    const codigo = E.codigo;
+    ponerCodigo(null);
+    try {
+      const m = await E.api.marcar(null, '', codigo, idCelular());
+      resultado(true, m.tipo === 'entrada' ? 'Entrada registrada' : 'Salida registrada',
+        `${E.perfil.nombre}<br><b>${esc(T.horaHM(new Date(m.marcado_en), zona))}</b> · ${esc(T.fechaLarga(new Date(m.marcado_en), zona))}`);
+    } catch (e) {
+      resultado(false, 'No se registró', esc(e.message || String(e)));
+    }
+  }
   const hoy = hoyISO();
   const [ult, deHoy] = await Promise.all([
     E.api.ultimoMarcaje(E.perfil.id),
@@ -260,10 +298,6 @@ async function vistaReloj(main) {
   const inicio = dentro ? new Date(ult.marcado_en) : null;
   const inicioHoy = T.inicioDia(hoy, zona);
   const exigeQR = !!E.cfg.exigir_qr;
-  const bloqueado = exigeQR && !E.pase;
-  const avisoQR = E.pase
-    ? '<p class="panel" style="border-color:var(--ok)"><b>QR del kiosco listo.</b> Presiona el botón para marcar (dura 60 segundos).</p>'
-    : exigeQR ? '<p class="panel">Para marcar, toca tu nombre en la <b>pantalla de la entrada</b> y escanea el QR con este teléfono.</p>' : '';
   main.innerHTML = `<div class="reloj">
     <div class="cara">
       <div class="dia" id="dia"></div>
@@ -272,14 +306,17 @@ async function vistaReloj(main) {
     </div>
     <div class="marcar">
       <h2>${dentro ? 'Termina tu jornada' : 'Empieza tu jornada'}</h2>
-      ${avisoQR}
-      <label>Nota (opcional)<input id="nota" maxlength="300" placeholder="Ej. salida a comisión"></label>
-      <button class="enorme ${dentro ? 'salida' : 'primario'}" id="marcar" ${bloqueado ? 'disabled' : ''}>${dentro ? 'Marcar salida' : 'Marcar entrada'}</button>
+      ${exigeQR
+        ? `<p class="panel">Abre la <b>cámara de tu celular</b> y apunta al QR de la pantalla de la entrada. Tu ${dentro ? 'salida' : 'entrada'} se registra sola. También puedes escanear desde aquí:</p>
+           <button class="enorme ${dentro ? 'salida' : 'primario'}" id="escanear">Escanear QR</button>`
+        : `<label>Nota (opcional)<input id="nota" maxlength="300" placeholder="Ej. salida a comisión"></label>
+           <button class="enorme ${dentro ? 'salida' : 'primario'}" id="marcar">${dentro ? 'Marcar salida' : 'Marcar entrada'}</button>
+           <button id="escanear">Escanear el QR de la entrada</button>`}
       <div class="cifras">
         <div><b id="horas-hoy">—</b><span>Trabajado hoy</span></div>
         <div><b>${ult ? T.horaHM(new Date(ult.marcado_en), zona) : '—'}</b><span>Último marcaje${ult ? ` (${ult.tipo})` : ''}</span></div>
       </div>
-      <p class="nota">La hora la registra el servidor al momento de marcar.</p>
+      <p class="nota">La hora la registra el servidor al momento de marcar. Tu cuenta solo funciona en tu celular.</p>
     </div></div>`;
   E.tick = () => {
     const n = new Date();
@@ -289,21 +326,95 @@ async function vistaReloj(main) {
     $('#horas-hoy').textContent = T.duracion(cerradas + extra);
   };
   E.tick();
-  $('#marcar').onclick = (ev) => intentar(async () => {
-    let m;
-    try {
-      m = await E.api.marcar(dentro ? 'salida' : 'entrada', $('#nota').value, E.pase);
-    } catch (e) {
-      if (/QR/.test(e.message) && E.pase) { ponerPase(null); await vistaReloj(main); }
-      throw e;
-    }
-    ponerPase(null);
+  $('#escanear').onclick = () => escanear((codigo) => { ponerCodigo(codigo); vistaReloj(main).catch((e) => aviso(e.message, true)); });
+  if ($('#marcar')) $('#marcar').onclick = (ev) => intentar(async () => {
+    const m = await E.api.marcar(dentro ? 'salida' : 'entrada', $('#nota').value, null, idCelular());
     aviso(`${m.tipo === 'entrada' ? 'Entrada' : 'Salida'} registrada a las ${T.horaHM(new Date(m.marcado_en), zona)}.`);
     await vistaReloj(main);
   }, ev.currentTarget);
 }
 
-// ------------------------------------------------------------ historial propio
+// Pantalla grande con el resultado del marcaje (para enseñarla si hace falta).
+function resultado(ok, titulo, detalleHtml) {
+  $('#resultado')?.remove();
+  const d = document.createElement('div');
+  d.id = 'resultado';
+  d.className = 'resultado ' + (ok ? 'bien' : 'mal');
+  d.setAttribute('role', 'alertdialog');
+  d.innerHTML = `<div class="r-caja"><div class="r-icono">${ok ? '✓' : '!'}</div><h2>${esc(titulo)}</h2><p>${detalleHtml}</p>
+    <div class="fila-acciones" style="justify-content:center"><button class="primario" id="r-listo">Listo</button>
+    ${E.api?.demo ? '<button id="r-kiosco">Volver a la pantalla de kiosco</button>' : ''}</div></div>`;
+  document.body.append(d);
+  try { navigator.vibrate?.(ok ? 150 : [80, 60, 80]); } catch { /* sin vibración */ }
+  $('#r-listo', d).onclick = () => d.remove();
+  if ($('#r-kiosco', d)) $('#r-kiosco', d).onclick = async () => { d.remove(); await E.api.salir(); activarKiosco(E.api.llaveDemo); };
+  $('#r-listo', d).focus();
+}
+
+// Lector de QR con la cámara (respaldo por si la cámara normal no abre la app).
+const JSQR_JS = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
+let cargaJsQR = null;
+function cargarJsQR() {
+  cargaJsQR ??= new Promise((res, rej) => {
+    if (window.jsQR) return res(window.jsQR);
+    const sc = Object.assign(document.createElement('script'), { src: JSQR_JS, async: true });
+    sc.onload = () => (window.jsQR ? res(window.jsQR) : rej(new Error('sin lector')));
+    sc.onerror = () => { cargaJsQR = null; rej(new Error('No se pudo cargar el lector de QR.')); };
+    document.head.append(sc);
+  });
+  return cargaJsQR;
+}
+function escanear(alLeer) {
+  if (E.api?.demo) return aviso('En la demo usa la pantalla de kiosco y el botón "Simular escaneo".', true);
+  if (!navigator.mediaDevices?.getUserMedia) return aviso('Este navegador no deja usar la cámara aquí. Abre la cámara normal de tu celular y apunta al QR.', true);
+  modal(`<h3>Apunta al QR de la pantalla</h3>
+    <div class="escaner"><video id="cam" playsinline muted autoplay></video><div class="mira"></div></div>
+    <p class="nota" id="cam-nota">Abriendo la cámara…</p>
+    <div class="fila-acciones"><button data-cerrar>Cancelar</button></div>`, async (caja, cerrar) => {
+    const video = $('#cam', caja), nota = $('#cam-nota', caja);
+    let flujo = null, listo = false;
+    const parar = () => { listo = true; flujo?.getTracks().forEach((t) => t.stop()); };
+    try {
+      flujo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    } catch (e) {
+      nota.textContent = e?.name === 'NotAllowedError'
+        ? 'No diste permiso para usar la cámara. Puedes abrir la cámara normal de tu celular y apuntar al QR.'
+        : 'No se pudo abrir la cámara. Abre la cámara normal de tu celular y apunta al QR.';
+      return;
+    }
+    if (!video.isConnected) return parar();
+    video.srcObject = flujo;
+    try { await video.play(); } catch { /* algunos navegadores ya reproducen */ }
+    nota.textContent = 'Buscando el QR…';
+    let detector = null, jsQR = null;
+    try { if ('BarcodeDetector' in window) detector = new window.BarcodeDetector({ formats: ['qr_code'] }); } catch { detector = null; }
+    if (!detector) { try { jsQR = await cargarJsQR(); } catch (e) { nota.textContent = e.message + ' Abre la cámara normal de tu celular y apunta al QR.'; } }
+    const lienzo = document.createElement('canvas'), ctx = lienzo.getContext('2d', { willReadFrequently: true });
+    const leer = async () => {
+      if (listo) return;
+      if (!video.isConnected) return parar();
+      let texto = null;
+      try {
+        if (video.readyState >= 2) {
+          if (detector) texto = (await detector.detect(video))[0]?.rawValue || null;
+          else if (jsQR && ctx) {
+            lienzo.width = video.videoWidth; lienzo.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0);
+            texto = jsQR(ctx.getImageData(0, 0, lienzo.width, lienzo.height).data, lienzo.width, lienzo.height)?.data || null;
+          }
+        }
+      } catch { /* se reintenta */ }
+      if (texto) {
+        const codigo = codigoDeTexto(texto);
+        if (codigo) { parar(); cerrar(); alLeer(codigo); return; }
+        nota.textContent = 'Ese QR no es el de la pantalla de la entrada.';
+      }
+      setTimeout(leer, 250);
+    };
+    leer();
+  });
+}
+
 async function vistaHistorial(main) {
   const zona = tz();
   E.hist ??= { desde: T.sumarDias(hoyISO(), -30), hasta: hoyISO() };
@@ -572,7 +683,8 @@ async function vistaTrabajadores(main) {
   const zona = tz();
   main.innerHTML = `<div class="fila-titulo"><h2>Trabajadores</h2><button class="primario" id="agregar">+ Agregar trabajador</button></div>
     <p class="nota">Agrega a cada trabajador con su correo. Después esa persona crea su cuenta con ese mismo correo en la pantalla de acceso y entra ya activa.
-      <b>Dar de baja</b> le quita el acceso: ya no puede marcar ni aparece en el kiosco, pero su historial se conserva para los reportes y puedes reactivarlo.${pend ? ` Hay <b>${pend}</b> cuenta(s) pendiente(s) de activar.` : ''}</p>
+      <b>Dar de baja</b> le quita el acceso: ya no puede marcar, pero su historial se conserva para los reportes y puedes reactivarlo.
+      Cada cuenta queda ligada al primer celular con el que marca; si alguien cambia de teléfono, usa <b>Liberar</b>.${pend ? ` Hay <b>${pend}</b> cuenta(s) pendiente(s) de activar.` : ''}</p>
     <label class="check panel" style="display:flex"><input type="checkbox" id="solo-altas" ${E.cfg.solo_dados_de_alta ? 'checked' : ''}>
       <span>Solo pueden crear cuenta los correos que yo agregue (recomendado). Si está apagado, cualquiera puede registrarse y queda pendiente.</span></label>
     ${altas.length ? `<h3>Por crear su cuenta (${altas.length})</h3>
@@ -582,7 +694,7 @@ async function vistaTrabajadores(main) {
         <td><button class="chico" data-quitar="${esc(a.email)}">Quitar</button></td></tr>`).join('')}
     </tbody></table></div></div>` : ''}
     <h3>Con cuenta (${lista.length})</h3>
-    <div class="panel"><div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>No. empleado</th><th>Correo</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>
+    <div class="panel"><div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>No. empleado</th><th>Correo</th><th>Rol</th><th>Estado</th><th>Celular</th><th></th></tr></thead><tbody>
     ${lista.map((p) => {
       const yo = p.id === E.perfil.id;
       const etiqueta = p.activo ? '<span class="etiqueta ok">Activo</span>'
@@ -598,6 +710,9 @@ async function vistaTrabajadores(main) {
       <td>${esc(p.email || '')}</td>
       <td><select data-c="rol" aria-label="Rol"><option value="usuario">Trabajador</option><option value="admin" ${p.rol === 'admin' ? 'selected' : ''}>Administrador</option></select></td>
       <td>${etiqueta}</td>
+      <td>${p.dispositivo_id
+        ? `<span class="etiqueta ok">Ligado${p.dispositivo_en ? ' ' + esc(T.fechaCorta(new Date(p.dispositivo_en), zona)) : ''}</span> <button class="chico" data-liberar="${esc(p.id)}">Liberar</button>`
+        : '<span class="nota">Sin ligar</span>'}</td>
       <td style="white-space:nowrap"><button class="chico primario" data-guardar>Guardar</button> ${accion}</td></tr>`;
     }).join('')}
     </tbody></table></div></div>`;
@@ -616,8 +731,13 @@ async function vistaTrabajadores(main) {
   }));
   $$('[data-baja]').forEach((b) => (b.onclick = async () => {
     const p = perfiles.find((x) => x.id === b.dataset.baja);
-    if (!(await confirmar(`¿Dar de baja a ${p.nombre}? Ya no podrá entrar ni marcar y no aparecerá en el kiosco. Su historial se conserva y puedes reactivarlo cuando quieras.`, 'Sí, dar de baja'))) return;
+    if (!(await confirmar(`¿Dar de baja a ${p.nombre}? Ya no podrá entrar ni marcar y su celular queda liberado. Su historial se conserva y puedes reactivarlo cuando quieras.`, 'Sí, dar de baja'))) return;
     intentar(async () => { await E.api.darDeBaja(p.id, true); aviso(`${p.nombre} quedó dado de baja.`); await recargar(); });
+  }));
+  $$('[data-liberar]').forEach((b) => (b.onclick = async () => {
+    const p = perfiles.find((x) => x.id === b.dataset.liberar);
+    if (!(await confirmar(`¿Liberar el celular de ${p.nombre}? El siguiente celular con el que marque quedará ligado a su cuenta.`, 'Sí, liberar'))) return;
+    intentar(async () => { await E.api.liberarCelular(p.id); aviso(`Listo: ${p.nombre} puede marcar desde su celular nuevo.`); await recargar(); });
   }));
   $$('[data-alta]').forEach((b) => (b.onclick = () => {
     const p = perfiles.find((x) => x.id === b.dataset.alta);
@@ -672,12 +792,12 @@ async function vistaEmpresa(main) {
         <label>Nombre de la empresa<input name="empresa_nombre" value="${esc(E.cfg.empresa_nombre)}" required maxlength="120"></label>
         <label>Zona horaria de los reportes<select name="zona_horaria">${zonas.map((z) => `<option ${z === E.cfg.zona_horaria ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></label>
         <label class="check"><input type="checkbox" name="exigir_qr" ${E.cfg.exigir_qr ? 'checked' : ''}> Exigir el QR de la pantalla de la entrada para marcar</label>
-        <p class="nota" style="margin:0">Si está activo, nadie puede marcar desde casa: hay que tocar su nombre en el kiosco y escanear el QR, que dura 60 segundos y sirve una sola vez.</p>
+        <p class="nota" style="margin:0">Si está activo, solo se puede marcar escaneando con el celular el QR de la pantalla de la entrada. El QR cambia cada 30 segundos, así que una foto enviada no sirve, y cada cuenta funciona en un solo celular.</p>
         <button class="primario">Guardar</button>
       </form>
       <div class="panel" style="display:grid;gap:14px;align-content:start">
         <h3>Pantalla de kiosco</h3>
-        <p class="nota" style="margin:0">Una tableta o computadora en la entrada que muestra el reloj y la lista de trabajadores. No necesita cuenta: usa una llave secreta.</p>
+        <p class="nota" style="margin:0">Una tableta, computadora o pantalla en la entrada que muestra el reloj y un QR que cambia cada 30 segundos. No necesita cuenta: usa una llave secreta.</p>
         <button type="button" class="primario" id="k-activar">Activar este dispositivo como kiosco</button>
         <div class="fila-acciones"><button type="button" id="k-ver">Ver llave para otro dispositivo</button><button type="button" id="k-cambiar">Cambiar llave</button></div>
         <p class="nota" style="margin:0">Cambiar la llave desconecta todos los kioscos que usaban la anterior.</p>
@@ -746,7 +866,8 @@ function activarKiosco(llave) {
 }
 async function vistaKiosco(app) {
   const zona = tz();
-  let lista = [], temporizador = null, sondeo = null;
+  const CADA = 30000;   // el QR cambia cada 30 s (el servidor lo acepta hasta 45 s)
+  let reloj = null, sondeo = null, fin = 0, codigo = null, visto = null, aviso_ = null;
   app.innerHTML = `<div class="kiosco">
     <section class="k-reloj">${logoImg()}<p class="k-empresa">${esc(E.cfg.empresa_nombre)}</p>
       <div class="hora" id="k-hora">--:--:--</div><div class="dia" id="k-dia"></div>
@@ -754,43 +875,46 @@ async function vistaKiosco(app) {
     <section class="k-panel" id="k-panel"><p class="cargando">Cargando…</p></section></div>`;
   E.tick = () => { const n = new Date(); const h = $('#k-hora'); if (!h) return; h.textContent = T.horaSeg(n, zona); $('#k-dia').textContent = T.fechaLarga(n, zona); };
   E.tick();
-  const limpiar = () => { clearInterval(temporizador); clearInterval(sondeo); temporizador = sondeo = null; };
+  const limpiar = () => { clearInterval(reloj); clearInterval(sondeo); clearTimeout(aviso_); reloj = sondeo = null; };
   $('#k-salir').onclick = async () => {
     if (!(await confirmar('¿Salir del modo kiosco en este dispositivo?', 'Sí, salir'))) return;
     limpiar(); guardado.poner('localStorage', LLAVE_KIOSCO, null); E.kiosco = null; render();
   };
   const panel = () => $('#k-panel');
-  async function pintarLista() {
-    limpiar();
-    if (!panel()) return;
-    try { lista = await E.api.kioscoTrabajadores(E.kiosco); } catch (e) {
-      panel().innerHTML = `<div class="panel"><h2>Kiosco no autorizado</h2><p>${esc(e.message)}</p><p class="nota">Pide a un administrador la llave nueva (Empresa → Pantalla de kiosco).</p></div>`;
-      return;
-    }
-    if (!panel()) return;
-    panel().innerHTML = `<h2>Toca tu nombre para marcar</h2>
-      <div class="k-nombres">${lista.map((p) => `<button data-uid="${esc(p.id)}"><b>${esc(p.nombre)}</b><span>${p.dentro ? 'Dentro: marcará salida' : 'Fuera: marcará entrada'}</span></button>`).join('') || '<p class="vacio">No hay trabajadores activos.</p>'}</div>`;
-    $$('[data-uid]').forEach((b) => (b.onclick = () => intentar(() => mostrarQR(lista.find((p) => p.id === b.dataset.uid)), b)));
-    temporizador = setInterval(pintarLista, 30000);  // refresca la lista
-  }
-  async function mostrarQR(persona) {
-    limpiar();
-    const { pase, vence_en } = await E.api.kioscoCrearPase(E.kiosco, persona.id);
-    const url = location.origin + location.pathname + '#pase=' + pase;
-    const fin = Date.now() + 60000;   // el servidor también lo vence a los 60 s
-    panel().innerHTML = `<div class="k-qr">
-      <h2>${esc(persona.nombre)}</h2>
-      <p>Escanea con la cámara de <b>tu</b> teléfono (con tu sesión iniciada en la app).</p>
-      <div class="qr-caja" id="qr"><span class="nota">Generando QR…</span></div>
+  panel().innerHTML = `<div class="k-qr">
+      <h2>Escanea con la cámara de tu celular</h2>
+      <p>Tu entrada o salida se registra sola con la hora.</p>
+      <div class="qr-caja grande" id="qr"><span class="nota">Generando QR…</span></div>
       <div class="barra-tiempo"><div id="k-barra"></div></div>
-      <p class="nota" id="k-quedan">Vence en 60 s</p>
-      <div class="fila-acciones" style="justify-content:center"><button id="k-cancelar">Cancelar</button>
-        ${E.api.demo ? `<button class="primario" id="k-simular">Simular escaneo en el teléfono de ${esc(persona.nombre.split(' ')[0])}</button>` : ''}</div></div>`;
-    $('#k-cancelar').onclick = pintarLista;
-    if ($('#k-simular')) $('#k-simular').onclick = () => {
-      limpiar(); ponerPase(pase); guardado.poner('localStorage', LLAVE_KIOSCO, null); E.kiosco = null;
-      E.api.entrarComo(persona.id);
-    };
+      <p class="nota" id="k-quedan">El código cambia cada 30 segundos</p>
+      <div class="k-aviso" id="k-aviso" hidden></div>
+      <h3 class="k-sub">Últimos registros</h3>
+      <ul class="k-recientes" id="k-recientes"><li class="nota">Todavía nadie en los últimos minutos.</li></ul>
+      ${E.api.demo ? `<div class="k-demo"><p class="nota">Demo: simula que alguien escanea este QR con su celular.</p>
+        <div class="fila-acciones" style="justify-content:center">${E.api.personasDemo().map((p) => `<button data-sim="${esc(p.id)}">${esc(p.nombre.split(' ')[0])}</button>`).join('')}</div></div>` : ''}
+    </div>`;
+  $$('[data-sim]').forEach((b) => (b.onclick = () => {
+    if (!codigo) return;
+    limpiar(); ponerCodigo(codigo); guardado.poner('localStorage', LLAVE_KIOSCO, null); E.kiosco = null;
+    E.api.entrarComo(b.dataset.sim);
+  }));
+
+  async function nuevoCodigo() {
+    try {
+      codigo = (await E.api.kioscoCodigo(E.kiosco)).codigo;
+    } catch (e) {
+      if (/autorizado/i.test(e.message || '')) {
+        limpiar();
+        if (panel()) panel().innerHTML = `<div class="panel"><h2>Kiosco no autorizado</h2><p>${esc(e.message)}</p><p class="nota">Pide a un administrador la llave nueva (Empresa → Pantalla de kiosco).</p></div>`;
+        return false;
+      }
+      codigo = null;
+      fin = Date.now() + 5000;   // sin conexión: reintenta en 5 s
+      if ($('#qr')) $('#qr').innerHTML = '<p class="nota">Sin conexión. Reintentando…</p>';
+      return true;
+    }
+    fin = Date.now() + CADA;
+    const url = location.origin + location.pathname + '?t=' + codigo;
     try {
       const qrcode = await cargarQR();
       const qr = qrcode(0, 'M'); qr.addData(url); qr.make();
@@ -798,27 +922,37 @@ async function vistaKiosco(app) {
     } catch (e) {
       if ($('#qr')) $('#qr').innerHTML = `<p class="nota">${esc(e.message)}</p>`;
     }
-    temporizador = setInterval(() => {
-      const quedan = Math.max(0, fin - Date.now());
-      if (!$('#k-barra')) return limpiar();
-      $('#k-barra').style.width = (quedan / 600) + '%';
-      $('#k-quedan').textContent = `Vence en ${Math.ceil(quedan / 1000)} s`;
-      if (quedan <= 0) { aviso('El QR venció. Toca tu nombre otra vez.'); pintarLista(); }
-    }, 250);
-    sondeo = setInterval(async () => {
-      try {
-        const st = await E.api.kioscoEstadoPase(E.kiosco, pase);
-        if (st.usado && panel()) {
-          limpiar();
-          panel().innerHTML = `<div class="k-qr k-listo"><div class="palomita">✓</div><h2>${st.tipo === 'entrada' ? 'Entrada' : 'Salida'} registrada</h2>
-            <p style="font-size:22px">${esc(persona.nombre)} · ${T.horaHM(new Date(st.marcado_en), zona)}</p></div>`;
-          setTimeout(pintarLista, 4000);
-        }
-      } catch { /* se reintenta */ }
-    }, 2000);
-    void vence_en;
+    return true;
   }
-  await pintarLista();
+  async function recientes() {
+    let lista;
+    try { lista = await E.api.kioscoRecientes(E.kiosco); } catch { return; }
+    const ul = $('#k-recientes'); if (!ul) return limpiar();
+    ul.innerHTML = lista.length
+      ? lista.map((r) => `<li class="${r.tipo === 'entrada' ? 'entra' : 'sale'}"><b>${esc(r.nombre)}</b><span>${r.tipo === 'entrada' ? 'Entrada' : 'Salida'} · ${esc(T.horaHM(new Date(r.marcado_en), zona))}</span></li>`).join('')
+      : '<li class="nota">Todavía nadie en los últimos minutos.</li>';
+    const primero = lista[0] ? lista[0].nombre + lista[0].marcado_en : null;
+    if (visto !== null && primero && primero !== visto) {
+      const r = lista[0], a = $('#k-aviso');
+      if (a) {
+        a.hidden = false; a.className = 'k-aviso ' + (r.tipo === 'entrada' ? 'entra' : 'sale');
+        a.innerHTML = `✓ ${r.tipo === 'entrada' ? 'Entrada' : 'Salida'} de <b>${esc(r.nombre)}</b> a las ${esc(T.horaHM(new Date(r.marcado_en), zona))}`;
+        clearTimeout(aviso_); aviso_ = setTimeout(() => { if ($('#k-aviso')) $('#k-aviso').hidden = true; }, 5000);
+      }
+    }
+    visto = primero || '';
+  }
+  if (!(await nuevoCodigo())) return;
+  let cambiando = false;
+  reloj = setInterval(async () => {
+    if (!$('#k-barra')) return limpiar();
+    const quedan = Math.max(0, fin - Date.now());
+    $('#k-barra').style.width = Math.min(100, quedan / (CADA / 100)) + '%';
+    $('#k-quedan').textContent = codigo ? `Cambia en ${Math.ceil(quedan / 1000)} s` : 'Reintentando…';
+    if (quedan <= 0 && !cambiando) { cambiando = true; if (!(await nuevoCodigo())) return; cambiando = false; }
+  }, 250);
+  await recientes();
+  sondeo = setInterval(recientes, 3000);
 }
 
 function reducirImagen(archivo) {

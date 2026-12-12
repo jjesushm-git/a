@@ -69,16 +69,32 @@ create table if not exists public.secretos (
 );
 insert into public.secretos (id) values (1) on conflict (id) do nothing;
 
--- Pases de un solo uso que genera el kiosco (lo que va dentro del QR).
-create table if not exists public.pases (
-  token       text primary key,                 -- 32 caracteres al azar
-  usuario_id  uuid not null references public.perfiles(id) on delete cascade,
-  creado_en   timestamptz not null default now(),
-  vence_en    timestamptz not null,
-  usado_en    timestamptz,
-  marcaje_id  bigint references public.marcajes(id) on delete set null
+-- Versión anterior (QR por trabajador): ya no se usa.
+drop function if exists public.kiosco_trabajadores(text);
+drop function if exists public.kiosco_crear_pase(text, uuid);
+drop function if exists public.kiosco_estado_pase(text, text);
+drop table if exists public.pases;
+
+-- Códigos del QR del kiosco: uno nuevo cada 30 segundos, para todos.
+create table if not exists public.codigos_kiosco (
+  token      text primary key,                  -- 32 caracteres al azar
+  creado_en  timestamptz not null default now(),
+  vence_en   timestamptz not null
 );
-create index if not exists pases_vence on public.pases (vence_en);
+create index if not exists codigos_kiosco_vence on public.codigos_kiosco (vence_en);
+
+-- Quién usó cada código (un trabajador no puede usar el mismo código dos veces).
+create table if not exists public.usos_codigo (
+  token       text not null references public.codigos_kiosco(token) on delete cascade,
+  usuario_id  uuid not null references public.perfiles(id) on delete cascade,
+  marcaje_id  bigint references public.marcajes(id) on delete set null,
+  usado_en    timestamptz not null default now(),
+  primary key (token, usuario_id)
+);
+
+-- Cada cuenta queda ligada a un solo celular (el primero con el que marca).
+alter table public.perfiles add column if not exists dispositivo_id text;
+alter table public.perfiles add column if not exists dispositivo_en timestamptz;
 
 -- ---------- Funciones auxiliares -------------------------------------
 
@@ -162,7 +178,7 @@ begin
   if old.activo and not new.activo then
     if auth.uid() = old.id then raise exception 'No puedes darte de baja a ti mismo.'; end if;
     new.baja_en := now();
-    delete from pases where usuario_id = old.id and usado_en is null;   -- sus QR pendientes dejan de servir
+    new.dispositivo_id := null; new.dispositivo_en := null;           -- libera su celular
   elsif new.activo then
     new.baja_en := null;                                                 -- reactivado
   else
@@ -181,10 +197,11 @@ create trigger proteger_perfil
   before update on public.perfiles
   for each row execute function public.proteger_perfil();
 
--- ---------- Kiosco y pases QR ----------------------------------------
+-- ---------- Kiosco y QR ---------------------------------------------
 -- El kiosco (una tableta o PC en la entrada) se identifica con una llave
--- larga que solo conoce el administrador. Con ella puede listar a los
--- trabajadores y generar un pase QR de un solo uso para cada uno.
+-- larga que solo conoce el administrador. Con ella pide cada 30 segundos
+-- un código nuevo para el QR. Ese QR es el mismo para todos: cada quien
+-- lo escanea con SU celular, donde ya tiene su sesión abierta.
 
 create or replace function public._kiosco_valido(p_token text) returns boolean
 language sql stable security definer set search_path = public as $$
@@ -206,62 +223,62 @@ begin
   return t;
 end $$;
 
--- Lista de trabajadores activos para la pantalla del kiosco (solo nombre).
-create or replace function public.kiosco_trabajadores(p_kiosco text)
-returns table (id uuid, nombre text, numero_empleado text, dentro boolean)
+-- El kiosco pide un código nuevo para el QR (lo hace cada 30 segundos).
+-- Cada código sirve 45 segundos: 30 en pantalla y 15 de margen para escanear.
+create or replace function public.kiosco_codigo(p_kiosco text) returns jsonb
+language plpgsql volatile security definer set search_path = public, extensions as $$
+declare t text; v timestamptz := now() + interval '45 seconds';
+begin
+  if not _kiosco_valido(p_kiosco) then raise exception 'Este dispositivo no está autorizado como kiosco.'; end if;
+  delete from codigos_kiosco where vence_en < now() - interval '1 day';   -- limpieza
+  t := encode(extensions.gen_random_bytes(16), 'hex');
+  insert into codigos_kiosco (token, vence_en) values (t, v);
+  return jsonb_build_object('codigo', t, 'vence_en', v);
+end $$;
+
+-- Los últimos marcajes hechos con el QR, para que el kiosco muestre la confirmación.
+create or replace function public.kiosco_recientes(p_kiosco text)
+returns table (nombre text, tipo text, marcado_en timestamptz)
 language plpgsql stable security definer set search_path = public as $$
 begin
   if not _kiosco_valido(p_kiosco) then raise exception 'Este dispositivo no está autorizado como kiosco.'; end if;
   return query
-    select p.id, p.nombre, p.numero_empleado,
-           coalesce((select m.tipo = 'entrada' from marcajes m where m.usuario_id = p.id
-                     order by m.marcado_en desc, m.id desc limit 1), false)
-      from perfiles p where p.activo order by p.nombre;
+    select p.nombre, m.tipo, m.marcado_en
+      from usos_codigo u join marcajes m on m.id = u.marcaje_id join perfiles p on p.id = u.usuario_id
+     where u.usado_en > now() - interval '2 minutes'
+     order by u.usado_en desc limit 6;
 end $$;
 
--- El kiosco genera un pase para el trabajador elegido. Vale 60 segundos y una sola vez.
-create or replace function public.kiosco_crear_pase(p_kiosco text, p_usuario uuid) returns jsonb
-language plpgsql volatile security definer set search_path = public, extensions as $$
-declare t text; v timestamptz := now() + interval '60 seconds';
+-- El administrador libera el celular de un trabajador (por ejemplo, si cambió de teléfono).
+create or replace function public.liberar_celular(p_usuario uuid) returns void
+language plpgsql volatile security definer set search_path = public as $$
 begin
-  if not _kiosco_valido(p_kiosco) then raise exception 'Este dispositivo no está autorizado como kiosco.'; end if;
-  if not exists (select 1 from perfiles where id = p_usuario and activo) then
-    raise exception 'Trabajador no encontrado o inactivo.';
-  end if;
-  delete from pases where vence_en < now() - interval '1 day';   -- limpieza
-  t := encode(extensions.gen_random_bytes(16), 'hex');
-  insert into pases (token, usuario_id, vence_en) values (t, p_usuario, v);
-  return jsonb_build_object('pase', t, 'vence_en', v);
+  if not es_admin() then raise exception 'Solo un administrador puede liberar el celular de un trabajador.'; end if;
+  update perfiles set dispositivo_id = null, dispositivo_en = null where id = p_usuario;
 end $$;
-
--- El kiosco pregunta si ya se usó el pase, para mostrar la confirmación.
-create or replace function public.kiosco_estado_pase(p_kiosco text, p_pase text) returns jsonb
-language plpgsql stable security definer set search_path = public as $$
-declare r record;
-begin
-  if not _kiosco_valido(p_kiosco) then raise exception 'Este dispositivo no está autorizado como kiosco.'; end if;
-  select pa.usado_en, pa.vence_en, m.tipo, m.marcado_en into r
-    from pases pa left join marcajes m on m.id = pa.marcaje_id where pa.token = p_pase;
-  if not found then return jsonb_build_object('existe', false); end if;
-  return jsonb_build_object('existe', true, 'usado', r.usado_en is not null, 'vencido', r.vence_en < now(),
-                            'tipo', r.tipo, 'marcado_en', r.marcado_en);
-end $$;
+revoke execute on function public.liberar_celular(uuid) from public, anon;
+grant  execute on function public.liberar_celular(uuid) to authenticated;
 
 -- Marcaje del propio trabajador. La hora la pone el SERVIDOR (no el
--- navegador), así nadie puede adelantar o atrasar su reloj.
--- Valida que se alternen entrada y salida y, si está activado, el pase QR.
+-- celular), así nadie puede adelantar o atrasar su reloj.
+-- p_tipo: 'entrada', 'salida' o null (null = el servidor decide: si estaba
+-- dentro marca salida; si estaba fuera, entrada).
+-- p_codigo: el código del QR del kiosco. p_dispositivo: id del celular.
 -- Responde {"ok": true, "marcaje": {...}} o {"ok": false, "error": "..."}.
 drop function if exists public.registrar_marcaje(text, text);
 drop function if exists public.registrar_marcaje(text, text, text);
-create or replace function public.registrar_marcaje(p_tipo text, p_nota text default null, p_pase text default null)
+create or replace function public.registrar_marcaje(p_tipo text default null, p_nota text default null,
+                                                    p_codigo text default null, p_dispositivo text default null)
 returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   yo      perfiles;
   ultimo  marcajes;
   nuevo   marcajes;
-  pa      pases;
+  cod     codigos_kiosco;
   exigir  boolean;
+  tipo    text := p_tipo;
+  disp    text := nullif(btrim(p_dispositivo), '');
 begin
   select * into yo from perfiles where id = auth.uid();
   if yo.id is null then
@@ -273,47 +290,71 @@ begin
   if not yo.activo then
     raise exception 'Tu cuenta aún no está activa. Pide a un administrador que la active.';
   end if;
-  if p_tipo not in ('entrada','salida') then
-    raise exception 'Tipo de marcaje inválido.';
-  end if;
 
   perform pg_advisory_xact_lock(hashtext(yo.id::text));
+  select * into yo from perfiles where id = yo.id;   -- releer ya con el candado
 
+  -- Un solo celular por cuenta.
+  if disp is not null and (length(disp) < 16 or length(disp) > 64) then
+    return jsonb_build_object('ok', false, 'error', 'Identificador de celular inválido. Recarga la página.');
+  end if;
+  if yo.dispositivo_id is not null and disp is distinct from yo.dispositivo_id then
+    return jsonb_build_object('ok', false, 'error',
+      'Tu cuenta ya está ligada a otro celular. Si cambiaste de teléfono o de navegador, pide al administrador que libere tu celular.');
+  end if;
+  if disp is not null and yo.dispositivo_id is null
+     and exists (select 1 from perfiles where dispositivo_id = disp and id <> yo.id) then
+    return jsonb_build_object('ok', false, 'error',
+      'Este celular ya está ligado a la cuenta de otra persona. Cada quien marca desde su propio celular.');
+  end if;
+
+  -- QR del kiosco.
   select exigir_qr into exigir from configuracion where id = 1;
-  if coalesce(exigir, false) or p_pase is not null then
-    if p_pase is null then
-      return jsonb_build_object('ok', false, 'error', 'Para marcar, escanea el QR en la pantalla de la entrada.');
+  if coalesce(exigir, false) or p_codigo is not null then
+    if p_codigo is null then
+      return jsonb_build_object('ok', false, 'error', 'Para marcar, escanea con tu celular el QR de la pantalla de la entrada.');
     end if;
-    select * into pa from pases where token = btrim(p_pase) for update;
-    if pa.token is null then
-      return jsonb_build_object('ok', false, 'error', 'Ese QR no es válido. Genera uno nuevo en la pantalla.');
+    if coalesce(exigir, false) and disp is null then
+      return jsonb_build_object('ok', false, 'error', 'No se pudo identificar tu celular. Recarga la página e inténtalo otra vez.');
     end if;
-    if pa.usuario_id <> yo.id then
-      return jsonb_build_object('ok', false, 'error', 'Ese QR es de otra persona. Elige tu nombre en la pantalla.');
+    select * into cod from codigos_kiosco where token = btrim(p_codigo);
+    if cod.token is null then
+      return jsonb_build_object('ok', false, 'error', 'Ese QR no es válido. Escanea el que está ahora en la pantalla.');
     end if;
-    if pa.usado_en is not null then
-      return jsonb_build_object('ok', false, 'error', 'Ese QR ya se usó. Genera uno nuevo en la pantalla.');
+    if cod.vence_en < now() then
+      return jsonb_build_object('ok', false, 'error', 'Ese QR ya cambió. Escanea el que está ahora en la pantalla.');
     end if;
-    if pa.vence_en < now() then
-      return jsonb_build_object('ok', false, 'error', 'Ese QR ya venció (dura 60 segundos). Genera uno nuevo en la pantalla.');
+    if exists (select 1 from usos_codigo where token = cod.token and usuario_id = yo.id) then
+      return jsonb_build_object('ok', false, 'error', 'Ya usaste este QR. Espera el siguiente (cambia cada 30 segundos).');
     end if;
   end if;
 
   select * into ultimo from marcajes
    where usuario_id = yo.id order by marcado_en desc, id desc limit 1;
 
-  if p_tipo = 'entrada' and ultimo.tipo = 'entrada' then
+  if tipo is null then
+    tipo := case when ultimo.tipo = 'entrada' then 'salida' else 'entrada' end;
+  end if;
+  if tipo not in ('entrada','salida') then
+    raise exception 'Tipo de marcaje inválido.';
+  end if;
+  if tipo = 'entrada' and ultimo.tipo = 'entrada' then
     raise exception 'Ya tienes una entrada abierta. Marca tu salida primero.';
   end if;
-  if p_tipo = 'salida' and (ultimo.id is null or ultimo.tipo = 'salida') then
+  if tipo = 'salida' and (ultimo.id is null or ultimo.tipo = 'salida') then
     raise exception 'No tienes una entrada abierta para marcar salida.';
   end if;
 
+  -- Liga el celular la primera vez que marca con él.
+  if disp is not null and yo.dispositivo_id is null then
+    update perfiles set dispositivo_id = disp, dispositivo_en = now() where id = yo.id;
+  end if;
+
   insert into marcajes (usuario_id, tipo, nota, registrado_por)
-  values (yo.id, p_tipo, nullif(left(trim(p_nota), 300), ''), yo.id)
+  values (yo.id, tipo, nullif(left(trim(p_nota), 300), ''), yo.id)
   returning * into nuevo;
-  if pa.token is not null then
-    update pases set usado_en = now(), marcaje_id = nuevo.id where token = pa.token;
+  if cod.token is not null then
+    insert into usos_codigo (token, usuario_id, marcaje_id) values (cod.token, yo.id, nuevo.id);
   end if;
   return jsonb_build_object('ok', true, 'marcaje', to_jsonb(nuevo));
 end $$;
@@ -338,13 +379,12 @@ grant  execute on function public.presencia() to authenticated;
 
 -- Permisos de ejecución: lo interno no se puede llamar desde el navegador.
 revoke execute on function public._kiosco_valido(text) from public, anon, authenticated;
-revoke execute on function public.registrar_marcaje(text, text, text) from public, anon;
-grant  execute on function public.registrar_marcaje(text, text, text) to authenticated;
+revoke execute on function public.registrar_marcaje(text, text, text, text) from public, anon;
+grant  execute on function public.registrar_marcaje(text, text, text, text) to authenticated;
 revoke execute on function public.token_kiosco(boolean) from public, anon;
 grant  execute on function public.token_kiosco(boolean) to authenticated;
-grant  execute on function public.kiosco_trabajadores(text) to anon, authenticated;
-grant  execute on function public.kiosco_crear_pase(text, uuid) to anon, authenticated;
-grant  execute on function public.kiosco_estado_pase(text, text) to anon, authenticated;
+grant  execute on function public.kiosco_codigo(text) to anon, authenticated;
+grant  execute on function public.kiosco_recientes(text) to anon, authenticated;
 
 -- ---------- Seguridad por fila (RLS) ---------------------------------
 -- La llave pública del navegador solo puede hacer lo que permiten
@@ -355,7 +395,8 @@ alter table public.marcajes      enable row level security;
 alter table public.configuracion enable row level security;
 alter table public.secretos      enable row level security;   -- sin políticas: inaccesible desde la API
 alter table public.altas         enable row level security;
-alter table public.pases         enable row level security;   -- sin políticas: inaccesible desde la API
+alter table public.codigos_kiosco enable row level security;  -- sin políticas: inaccesible desde la API
+alter table public.usos_codigo   enable row level security;   -- sin políticas: inaccesible desde la API
 
 drop policy if exists "ver perfil propio o admin"   on public.perfiles;
 drop policy if exists "admin actualiza perfiles"    on public.perfiles;

@@ -27,7 +27,7 @@ App web para que los trabajadores marquen su **entrada** y **salida**, con roles
 - **Dentro / fuera en vivo**: en *Registros*, dos tarjetas muestran cuántos trabajadores activos están **dentro ahora** y **fuera ahora**. Se actualizan solas cada 20 segundos; al tocar una tarjeta ves quién está y desde qué hora.
 - **Registro de cada persona**: el nombre de cada trabajador (en las tarjetas, en las tablas y en *Trabajadores*) es un enlace que abre solo su registro, con sus jornadas, marcajes, CSV y reporte.
 - **Trabajadores**: **+ Agregar trabajador** (nombre, correo, número, rol), **Dar de baja** con confirmación, **Reactivar**, y cambiar nombre, número o rol.
-- **Kiosco con QR**: una tableta en la entrada con reloj y lista de nombres; cada quien escanea un QR de un solo uso con su teléfono (ver más abajo).
+- **Kiosco con QR**: una pantalla en la entrada con el reloj y un QR que cambia cada 30 segundos; cada quien lo escanea con la cámara de su celular y queda registrado. Cada cuenta funciona en un solo celular (ver más abajo).
 - **Empresa**: nombre, zona horaria y **logo** (se sube desde la app).
 
 > Todo lo de administrador está oculto para los trabajadores **y además lo bloquea la base de datos**: si un trabajador intenta llamar esas funciones a mano, el servidor responde que no tiene permiso.
@@ -138,30 +138,38 @@ Cada vez que cambies un archivo en el repositorio, Pages vuelve a publicar solo.
 ## Alta y baja de trabajadores (solo administrador)
 
 - **Alta**: *+ Agregar trabajador* guarda el correo en la lista *Por crear su cuenta*. Cuando esa persona crea su cuenta con ese correo, entra activa. Si el correo ya tenía cuenta, se actualizan sus datos y queda activa. *Quitar* lo borra de la lista.
-- **Baja**: *Dar de baja* pide confirmación. La persona ya no puede marcar (sus QR pendientes se anulan), desaparece del kiosco y de las tarjetas de dentro/fuera, y al entrar solo ve "Tu cuenta fue dada de baja". **Su historial se conserva** para reportes. *Reactivar* le devuelve el acceso.
+- **Baja**: *Dar de baja* pide confirmación. La persona ya no puede marcar, su celular queda liberado, desaparece de las tarjetas de dentro/fuera, y al entrar solo ve "Tu cuenta fue dada de baja". **Su historial se conserva** para reportes. *Reactivar* le devuelve el acceso.
 - No puedes darte de baja a ti mismo y siempre debe quedar un administrador activo.
 - Para borrar a alguien **con todo su historial**: Supabase → *Authentication → Users → Delete user* (no se puede deshacer).
 - Lo hace la base de datos con la función `agregar_trabajador` y las reglas de la tabla `perfiles`, que revisan que quien lo pide sea administrador activo. **No se usa ninguna llave secreta** y no hace falta ninguna Edge Function.
 
 ## Kiosco con reloj y QR
 
-1. En la tableta de la entrada, entra como administrador → **Empresa → Activar este dispositivo como kiosco**. (O en otra computadora *Ver llave para otro dispositivo*, y en la tableta *Usar este dispositivo como pantalla de kiosco* y pegar la llave.)
-2. En **Empresa** enciende **Exigir el QR de la pantalla de la entrada para marcar**.
-3. El trabajador toca su nombre en el kiosco, escanea el QR con la cámara de **su** teléfono (con su sesión abierta) y presiona *Marcar*. El kiosco muestra la confirmación.
+**Cómo queda**: en la entrada hay una pantalla con el reloj y **un solo QR para todos**. Cada trabajador entra **una sola vez** con su cuenta en **su propio celular** (la sesión se queda guardada). Desde ese día solo abre la **cámara normal** del celular, apunta al QR y toca el aviso que aparece: se abre tu sitio y su entrada o salida queda registrada sola, con la hora. El celular muestra una confirmación grande con su nombre, si fue entrada o salida y la hora, y la pantalla de la entrada muestra quién acaba de marcar.
 
-**Qué contiene el QR**: solo un enlace a tu sitio con un código al final, por ejemplo `https://tu-usuario.github.io/a/#pase=3f9c2a71b0d84e6aa1c95f2e7d40b8c1`.
+Para ponerlo:
 
-**Por qué no se puede falsificar**:
-- El código son 32 caracteres al azar creados por el servidor; no lleva nombre, correo ni hora.
-- Vale **60 segundos** y **una sola vez**, y está ligado a **una persona**: con la sesión de otro, el servidor lo rechaza.
-- Solo un aparato con la **llave del kiosco** (que da el administrador) puede crear códigos.
-- La hora del marcaje la pone el servidor.
-- Límite honesto: si alguien manda por foto su QR y se escanea con el teléfono **del dueño** dentro de esos 60 s, funcionaría. Coloca el kiosco a la vista de un encargado si eso te preocupa.
-- Si la llave del kiosco se filtra: **Empresa → Cambiar llave** y vuelve a activar el kiosco.
+1. En la tableta o computadora de la entrada, entra como administrador → **Empresa → Activar este dispositivo como kiosco**. (O en otra computadora *Ver llave para otro dispositivo*, y en la tableta *Usar este dispositivo como pantalla de kiosco* y pegar la llave.)
+2. En **Empresa** enciende **Exigir el QR de la pantalla de la entrada para marcar** → **Guardar**.
+3. Cada trabajador abre tu sitio en su celular, entra con su correo y contraseña y ya no cierra sesión. Su primer marcaje liga la cuenta a ese celular. Que entre en el navegador que abre la cámara: **Safari** en iPhone y **Chrome** en Android.
+
+Si la cámara del celular no abre el sitio, dentro de la app está el botón **Escanear QR**, que usa la cámara desde la misma página.
+
+**Qué contiene el QR**: solo la dirección de tu sitio con un código al final, por ejemplo `https://tu-usuario.github.io/a/?t=3f9c2a71b0d84e6aa1c95f2e7d40b8c1`. La app quita el código de la barra de direcciones en cuanto lo usa.
+
+**Contra trampas**:
+- El código son 32 caracteres al azar creados por el servidor y **cambia cada 30 segundos** (el servidor lo acepta como máximo 45 s). Una foto enviada por mensaje deja de servir enseguida.
+- Cada persona puede usar cada código **una sola vez**.
+- **Una cuenta, un celular**: la cuenta queda ligada al celular con el que marca la primera vez; desde otro celular el servidor la rechaza. Y un celular ya ligado no sirve para la cuenta de otra persona. Así nadie puede checar por otro.
+- Si alguien cambia de teléfono, borra los datos del navegador o usa otro navegador, el administrador va a **Trabajadores → Celular → Liberar** y el siguiente celular con el que marque queda ligado.
+- Solo un aparato con la **llave del kiosco** puede crear códigos. Si la llave se filtra: **Empresa → Cambiar llave** y vuelve a activar el kiosco.
+- La hora la pone el servidor, y el servidor decide si es entrada o salida.
+- Límite honesto: el celular se reconoce por un identificador guardado en su navegador. Si alguien presta su celular **con su sesión abierta** a otra persona, esa persona podría marcar por él. Coloca la pantalla a la vista de un encargado si eso te preocupa.
 
 ## Uso diario
 
-- **Marcar**: con QR en el kiosco (o desde el teléfono si no exiges QR).
+- **Marcar**: con la cámara del celular, escaneando el QR de la pantalla de la entrada (o con el botón *Marcar* si no exiges QR).
+- **Cambió de celular**: **Trabajadores → Liberar** en su fila.
 - **Quién está**: en **Registros**, las tarjetas *Dentro ahora* / *Fuera ahora*.
 - **Olvidó marcar**: el administrador lo agrega en **Registros → Agregar marcaje**, con una nota del motivo.
 - **Exportar**: en **Registros**, elige fechas (y si quieres, toca el nombre de una persona) → **Descargar CSV** o **Reporte imprimible → Imprimir o guardar PDF**.
@@ -191,7 +199,7 @@ Con `js/config.js` vacío abre el **modo demo**; con tus llaves se conecta a Sup
 - **Altas**: el administrador agrega el correo y la persona crea su cuenta con él; el primer registro es administrador.
 - **Bajas**: se desactiva al trabajador (con fecha de baja) y su historial se conserva.
 - **Dentro / fuera**: "dentro" = su último marcaje es una entrada; solo cuenta trabajadores activos; se actualiza cada 20 s (consulta periódica, que funciona en el plan gratis sin configurar nada más).
-- **QR**: 60 segundos, un solo uso.
+- **QR**: uno para todos, cambia cada 30 s (válido hasta 45 s), un uso por persona; una cuenta por celular.
 - **Sin** ubicación GPS, foto ni cálculo de horas extra o retardos.
 - **Logo**: se guarda en la base de datos, reducido a 600 px de ancho máximo.
 
@@ -209,8 +217,12 @@ Con `js/config.js` vacío abre el **modo demo**; con tus llaves se conecta a Sup
 | El enlace del correo lleva a otra página o a localhost | *Site URL* / *Redirect URLs* no coinciden con tu dirección de GitHub Pages. |
 | "Tu cuenta está pendiente" | Se registró con un correo que no agregaste. Dale *Activar* en *Trabajadores* o corrige el correo. |
 | "Tu correo no está dado de alta" | Está encendido *Solo pueden crear cuenta los correos que yo agregue*. Agrega su correo en *Trabajadores*. |
-| El botón de marcar está gris | Está encendido *Exigir el QR*: hay que escanear el QR del kiosco. |
-| "Ese QR ya venció" / "ya se usó" | Toca el nombre otra vez en el kiosco. |
+| No aparece el botón de marcar | Está encendido *Exigir el QR*: hay que escanear el QR de la pantalla de la entrada. |
+| "Ese QR ya cambió" / "Ya usaste este QR" | Escanea el QR que está ahora en la pantalla (cambia cada 30 s). |
+| "Tu cuenta ya está ligada a otro celular" | Cambió de celular o de navegador: el administrador da *Liberar* en *Trabajadores*. |
+| "Este celular ya está ligado a la cuenta de otra persona" | Cada quien debe marcar desde su propio celular. Si fue un error, libera el celular de la otra cuenta. |
+| La cámara abre el sitio pero pide entrar | Entra con tu cuenta; si tardas más de medio minuto, vuelve a escanear. Después ya no lo pedirá. |
+| El kiosco dice "Sin conexión. Reintentando…" | La pantalla perdió internet; vuelve sola cuando regresa. |
 | Tarjetas "No se pudo actualizar" | Sin internet, o falta correr el `esquema.sql` nuevo. |
 | Página 404 en GitHub Pages | Pages no está activado, o `index.html` no está en la raíz del repositorio. |
 | No llegan los correos | Límite del correo integrado de Supabase; espera, configura SMTP o desactiva la confirmación. |

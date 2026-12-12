@@ -62,16 +62,18 @@ async function crearApiSupabase() {
     // Quién está dentro y quién fuera ahora (solo administradores).
     async presencia() { return ok(await sb.rpc('presencia')); },
 
-    async marcar(tipo, nota, pase) {
-      const r = ok(await sb.rpc('registrar_marcaje', { p_tipo: tipo, p_nota: nota || null, p_pase: pase || null }));
+    // tipo null = el servidor decide (entrada si estaba fuera, salida si estaba dentro).
+    async marcar(tipo, nota, codigo, celular) {
+      const r = ok(await sb.rpc('registrar_marcaje', { p_tipo: tipo || null, p_nota: nota || null, p_codigo: codigo || null, p_dispositivo: celular || null }));
       if (!r.ok) throw new Error(r.error);
       return r.marcaje;
     },
     // Kiosco (la pantalla de la entrada). La llave del kiosco solo la da un administrador.
     async tokenKiosco(regenerar = false) { return ok(await sb.rpc('token_kiosco', { p_regenerar: regenerar })); },
-    async kioscoTrabajadores(llave) { return ok(await sb.rpc('kiosco_trabajadores', { p_kiosco: llave })); },
-    async kioscoCrearPase(llave, uid) { return ok(await sb.rpc('kiosco_crear_pase', { p_kiosco: llave, p_usuario: uid })); },
-    async kioscoEstadoPase(llave, pase) { return ok(await sb.rpc('kiosco_estado_pase', { p_kiosco: llave, p_pase: pase })); },
+    async kioscoCodigo(llave) { return ok(await sb.rpc('kiosco_codigo', { p_kiosco: llave })); },
+    async kioscoRecientes(llave) { return ok(await sb.rpc('kiosco_recientes', { p_kiosco: llave })); },
+    // El administrador libera el celular ligado a un trabajador.
+    async liberarCelular(id) { ok(await sb.rpc('liberar_celular', { p_usuario: id })); },
     async ultimoMarcaje(uid) {
       const d = ok(await sb.from('marcajes').select('*').eq('usuario_id', uid)
         .order('marcado_en', { ascending: false }).order('id', { ascending: false }).limit(1));
@@ -141,7 +143,8 @@ function sembrar() {
     marcajes,
     sig: id,
     config: { id: 1, empresa_nombre: 'Empresa Demo S.A. de C.V.', logo: null, zona_horaria: TZ_DEMO, exigir_qr: true, solo_dados_de_alta: false },
-    pases: [],
+    codigos: [],
+    usos: [],
     altas: [],
     sesion: null,
   };
@@ -152,6 +155,7 @@ function crearApiDemo() {
   try { db = JSON.parse(localStorage.getItem(CLAVE)); } catch { db = null; }
   if (!db) db = sembrar();
   db.altas ??= [];
+  db.codigos ??= []; db.usos ??= []; delete db.pases;
   const guardar = () => { try { localStorage.setItem(CLAVE, JSON.stringify(db)); } catch { /* sin almacenamiento */ } };
   guardar();
   const yo = () => db.perfiles.find((p) => p.id === db.sesion) || null;
@@ -160,6 +164,13 @@ function crearApiDemo() {
   const copia = (x) => JSON.parse(JSON.stringify(x));
   const espera = () => new Promise((r) => setTimeout(r, 120));
   let oyente = () => {};
+  // Toma lo que otra pestaña (el kiosco o el "celular" de la demo) guardó.
+  const leerOtros = () => {
+    try {
+      const otro = JSON.parse(localStorage.getItem(CLAVE));
+      if (otro) Object.assign(db, { marcajes: otro.marcajes, perfiles: otro.perfiles, codigos: otro.codigos || [], usos: otro.usos || [], sig: Math.max(db.sig, otro.sig) });
+    } catch { /* sin almacenamiento */ }
+  };
   const ordenar = () => db.marcajes.sort((a, b) => a.marcado_en.localeCompare(b.marcado_en) || a.id - b.id);
 
   return {
@@ -191,7 +202,7 @@ function crearApiDemo() {
       }
       const antes = p.activo;
       Object.assign(p, { nombre: c.nombre ?? p.nombre, numero_empleado: c.numero_empleado ?? p.numero_empleado, rol: c.rol ?? p.rol, activo: c.activo ?? p.activo });
-      if (antes && !p.activo) { p.baja_en = new Date().toISOString(); db.pases = db.pases.filter((x) => x.usuario_id !== id || x.usado_en); }
+      if (antes && !p.activo) { p.baja_en = new Date().toISOString(); p.dispositivo_id = null; p.dispositivo_en = null; }
       else if (p.activo) p.baja_en = null;
       guardar();
     },
@@ -214,11 +225,7 @@ function crearApiDemo() {
     async presencia() {
       exigirAdmin();
       await espera();
-      // Toma lo que otras pestañas (por ejemplo, el kiosco) hayan guardado.
-      try {
-        const otro = JSON.parse(localStorage.getItem(CLAVE));
-        if (otro && otro.sig > db.sig) Object.assign(db, { marcajes: otro.marcajes, pases: otro.pases, sig: otro.sig });
-      } catch { /* sin almacenamiento */ }
+      leerOtros();
       return db.perfiles.filter((p) => p.activo).sort((a, b) => a.nombre.localeCompare(b.nombre)).map((p) => {
         const mios = db.marcajes.filter((m) => m.usuario_id === p.id);
         const u = mios[mios.length - 1];
@@ -226,28 +233,35 @@ function crearApiDemo() {
       });
     },
 
-    async marcar(tipo, nota, pase) {
+    async marcar(tipo, nota, codigo, celular) {
       await espera();
+      leerOtros();
       const p = yo();
       if (!p) throw new Error('No hay sesión iniciada.');
       if (!p.activo && p.baja_en) throw new Error('Tu cuenta fue dada de baja. Ya no puedes marcar.');
       if (!p.activo) throw new Error('Tu cuenta aún no está activa. Pide a un administrador que la active.');
-      let pa = null;
-      if (db.config.exigir_qr || pase) {
-        if (!pase) throw new Error('Para marcar, escanea el QR en la pantalla de la entrada.');
-        pa = db.pases.find((x) => x.token === pase);
-        if (!pa) throw new Error('Ese QR no es válido. Genera uno nuevo en la pantalla.');
-        if (pa.usuario_id !== p.id) throw new Error('Ese QR es de otra persona. Elige tu nombre en la pantalla.');
-        if (pa.usado_en) throw new Error('Ese QR ya se usó. Genera uno nuevo en la pantalla.');
-        if (pa.vence_en < new Date().toISOString()) throw new Error('Ese QR ya venció (dura 60 segundos). Genera uno nuevo en la pantalla.');
+      const disp = (celular || '').trim() || null;
+      if (disp && (disp.length < 16 || disp.length > 64)) throw new Error('Identificador de celular inválido. Recarga la página.');
+      if (p.dispositivo_id && disp !== p.dispositivo_id) throw new Error('Tu cuenta ya está ligada a otro celular. Si cambiaste de teléfono o de navegador, pide al administrador que libere tu celular.');
+      if (disp && !p.dispositivo_id && db.perfiles.some((x) => x.id !== p.id && x.dispositivo_id === disp)) throw new Error('Este celular ya está ligado a la cuenta de otra persona. Cada quien marca desde su propio celular.');
+      let cod = null;
+      if (db.config.exigir_qr || codigo) {
+        if (!codigo) throw new Error('Para marcar, escanea con tu celular el QR de la pantalla de la entrada.');
+        if (db.config.exigir_qr && !disp) throw new Error('No se pudo identificar tu celular. Recarga la página e inténtalo otra vez.');
+        cod = db.codigos.find((x) => x.token === codigo.trim());
+        if (!cod) throw new Error('Ese QR no es válido. Escanea el que está ahora en la pantalla.');
+        if (cod.vence_en < new Date().toISOString()) throw new Error('Ese QR ya cambió. Escanea el que está ahora en la pantalla.');
+        if (db.usos.some((u) => u.token === cod.token && u.usuario_id === p.id)) throw new Error('Ya usaste este QR. Espera el siguiente (cambia cada 30 segundos).');
       }
       const mios = db.marcajes.filter((m) => m.usuario_id === p.id);
       const ultimo = mios[mios.length - 1];
+      if (!tipo) tipo = ultimo?.tipo === 'entrada' ? 'salida' : 'entrada';
       if (tipo === 'entrada' && ultimo?.tipo === 'entrada') throw new Error('Ya tienes una entrada abierta. Marca tu salida primero.');
       if (tipo === 'salida' && (!ultimo || ultimo.tipo === 'salida')) throw new Error('No tienes una entrada abierta para marcar salida.');
+      if (disp && !p.dispositivo_id) { p.dispositivo_id = disp; p.dispositivo_en = new Date().toISOString(); }
       const m = { id: db.sig++, usuario_id: p.id, tipo, marcado_en: new Date().toISOString(), nota: (nota || '').trim().slice(0, 300) || null, manual: false, registrado_por: p.id };
       db.marcajes.push(m); ordenar();
-      if (pa) { pa.usado_en = m.marcado_en; pa.marcaje_id = m.id; }
+      if (cod) db.usos.push({ token: cod.token, usuario_id: p.id, marcaje_id: m.id, usado_en: m.marcado_en });
       guardar();
       return copia(m);
     },
@@ -277,28 +291,32 @@ function crearApiDemo() {
     },
 
     async tokenKiosco() { exigirAdmin(); return LLAVE_DEMO; },
-    async kioscoTrabajadores(llave) {
+    async kioscoCodigo(llave) {
       if (llave !== LLAVE_DEMO) throw new Error('Este dispositivo no está autorizado como kiosco.');
-      return db.perfiles.filter((p) => p.activo).sort((a, b) => a.nombre.localeCompare(b.nombre)).map((p) => {
-        const mios = db.marcajes.filter((m) => m.usuario_id === p.id);
-        return { id: p.id, nombre: p.nombre, numero_empleado: p.numero_empleado, dentro: mios[mios.length - 1]?.tipo === 'entrada' };
+      leerOtros();
+      const hex = () => Math.floor(Math.random() * 16).toString(16);
+      const ahora = Date.now();
+      db.codigos = db.codigos.filter((c) => Date.parse(c.vence_en) > ahora - 864e5);
+      const c = { token: Array.from({ length: 32 }, hex).join(''), creado_en: new Date(ahora).toISOString(), vence_en: new Date(ahora + 45000).toISOString() };
+      db.codigos.push(c); guardar();
+      return { codigo: c.token, vence_en: c.vence_en };
+    },
+    async kioscoRecientes(llave) {
+      if (llave !== LLAVE_DEMO) throw new Error('Este dispositivo no está autorizado como kiosco.');
+      leerOtros();
+      const desde = new Date(Date.now() - 120000).toISOString();
+      return db.usos.filter((u) => u.usado_en > desde).sort((a, b) => b.usado_en.localeCompare(a.usado_en)).slice(0, 6).map((u) => {
+        const m = db.marcajes.find((x) => x.id === u.marcaje_id);
+        return { nombre: db.perfiles.find((p) => p.id === u.usuario_id)?.nombre, tipo: m?.tipo, marcado_en: m?.marcado_en };
       });
     },
-    async kioscoCrearPase(llave, uid) {
-      if (llave !== LLAVE_DEMO) throw new Error('Este dispositivo no está autorizado como kiosco.');
-      if (!db.perfiles.some((p) => p.id === uid && p.activo)) throw new Error('Trabajador no encontrado o inactivo.');
-      const hex = () => Math.floor(Math.random() * 16).toString(16);
-      const pase = { token: Array.from({ length: 32 }, hex).join(''), usuario_id: uid, vence_en: new Date(Date.now() + 60000).toISOString(), usado_en: null };
-      db.pases.push(pase); guardar();
-      return { pase: pase.token, vence_en: pase.vence_en };
-    },
-    async kioscoEstadoPase(llave, token) {
-      const pa = db.pases.find((x) => x.token === token);
-      if (!pa) return { existe: false };
-      const m = db.marcajes.find((x) => x.id === pa.marcaje_id);
-      return { existe: true, usado: !!pa.usado_en, vencido: pa.vence_en < new Date().toISOString(), tipo: m?.tipo, marcado_en: m?.marcado_en };
+    async liberarCelular(id) {
+      exigirAdmin();
+      const p = db.perfiles.find((x) => x.id === id);
+      if (p) { p.dispositivo_id = null; p.dispositivo_en = null; guardar(); }
     },
     llaveDemo: LLAVE_DEMO,
+    personasDemo() { return db.perfiles.filter((p) => p.activo).map((p) => ({ id: p.id, nombre: p.nombre })); },
 
     async config() { return copia(db.config); },
     async guardarConfig(c) { exigirAdmin(); Object.assign(db.config, c); guardar(); },
