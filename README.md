@@ -1,0 +1,173 @@
+# Control de asistencia: entradas y salidas
+
+App web para que los trabajadores marquen su **entrada** y **salida**, con roles de **administrador** y **trabajador**, base de datos en la nube, exportación a **CSV** y **reporte imprimible con el logo** de la empresa. Todo funciona desde el navegador y se puede hospedar **gratis**.
+
+| Parte | Servicio gratuito | Por qué |
+|---|---|---|
+| Página web (HTML, CSS, JS) | **GitHub Pages** | Sirve archivos estáticos gratis desde un repositorio. No hay que compilar nada. |
+| Base de datos y acceso | **Supabase** (plan Free) | PostgreSQL en la nube con usuarios, contraseñas y reglas de seguridad por fila (RLS), sin escribir un servidor. |
+
+> Si abres la app **sin configurar Supabase**, entra en **modo demo** con datos de ejemplo guardados solo en tu navegador. Sirve para probarla antes de publicarla.
+
+---
+
+## Qué hace
+
+**Trabajador**
+- Reloj grande y un botón: *Marcar entrada* / *Marcar salida* (con nota opcional).
+- La hora la pone el **servidor**, no el teléfono; no se puede marcar dos entradas seguidas ni una salida sin entrada.
+- Ve sus horas del día y su historial por rango de fechas.
+
+**Administrador** (además de lo anterior)
+- **Registros**: filtra por fechas y trabajador; ve jornadas (entrada + salida + horas) o marcajes sueltos; agrega, corrige o borra marcajes (quedan marcados como *ajuste manual* y con quién los hizo).
+- **Descargar CSV** de jornadas (abre bien en Excel, con acentos) y **CSV detallado** de cada marcaje.
+- **Reporte imprimible** con logo, nombre de la empresa, periodo, resumen por trabajador, detalle y líneas de firma. En el diálogo de impresión elige *Guardar como PDF*.
+- **Trabajadores**: activa cuentas nuevas, cambia nombre, número de empleado, rol, o desactiva.
+- **Empresa**: nombre, zona horaria y **logo** (se sube desde la app).
+
+> Un archivo CSV es solo texto y no puede llevar imágenes; por eso el logo va en el reporte imprimible / PDF, y el CSV lleva los datos para Excel.
+
+---
+
+## Archivos
+
+```
+asistencia/
+├── index.html            Página única de la app
+├── .nojekyll             Le dice a GitHub Pages que sirva los archivos tal cual
+├── css/estilos.css       Estilos (incluye el formato de impresión)
+├── js/config.js          ← AQUÍ van tu URL y llave pública de Supabase
+├── js/app.js             Pantallas y lógica
+├── js/api.js             Conexión con Supabase (y modo demo)
+├── js/tiempo.js          Fechas, zonas horarias y cálculo de jornadas
+└── supabase/esquema.sql  Tablas, funciones y reglas de seguridad
+```
+
+---
+
+## Paso 1. Crear el proyecto en Supabase (gratis)
+
+1. Entra a <https://supabase.com> y crea una cuenta (puedes entrar con tu cuenta de GitHub).
+2. **New project** → elige tu organización, ponle nombre (ej. `asistencia`), escribe una contraseña para la base de datos (guárdala) y elige la región más cercana. Plan **Free**.
+3. Espera a que termine de crearse (1 a 2 minutos).
+
+## Paso 2. Crear las tablas y los permisos
+
+1. En el menú izquierdo: **SQL Editor** → **New query**.
+2. Abre `supabase/esquema.sql`, copia **todo** y pégalo.
+3. Presiona **Run**. Debe decir *Success*. (Se puede volver a correr sin perder datos.)
+
+Esto crea:
+- `perfiles` (nombre, número de empleado, rol, activo), `marcajes` y `configuracion` (empresa, logo, zona horaria).
+- La función `registrar_marcaje()` que usan los trabajadores para marcar con la hora del servidor.
+- Las reglas **RLS**: cada trabajador solo ve lo suyo; solo los administradores ven todo, corrigen marcajes, activan cuentas y cambian el logo. Siempre queda al menos un administrador activo.
+
+## Paso 3. Configurar el acceso
+
+En Supabase → **Authentication**:
+
+1. **URL Configuration**
+   - **Site URL**: la dirección donde quedará tu sitio, por ejemplo `https://TU-USUARIO.github.io/asistencia/`
+   - **Redirect URLs**: agrega esa misma dirección (y `http://localhost:8080/` si vas a probar en tu computadora).
+2. **Sign In / Providers → Email**: déjalo activado.
+   - *Confirm email* activado (recomendado): cada persona confirma su correo antes de entrar. El correo integrado de Supabase tiene un límite bajo de envíos por hora; para un equipo pequeño suele bastar. Si se queda corto, configura tu propio SMTP en *Authentication → Emails* o desactiva la confirmación (los administradores igual tienen que activar cada cuenta en la app).
+
+## Paso 4. Poner las llaves en `js/config.js`
+
+1. En Supabase: **Project Settings → API Keys** (o *Data API*).
+2. Copia la **Project URL** y la llave **publishable** (en proyectos antiguos se llama **anon public**).
+3. Pégalas en `js/config.js`:
+
+```js
+export const CONFIG = {
+  SUPABASE_URL: 'https://abcdefghijklmnop.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_xxxxxxxxxxxxxxxx',
+};
+```
+
+**¿Es seguro dejarlas en un repositorio público?** Sí: esa llave está hecha para ir en el navegador. Lo que protege los datos son las reglas RLS del paso 2. **Nunca** pongas en el sitio la llave `service_role` / `secret`: esa sí da acceso total.
+
+## Paso 5. Subir a GitHub y publicar con GitHub Pages
+
+> GitHub Pages es gratis con **repositorio público** (en cuentas gratuitas, los repositorios privados no pueden usar Pages).
+
+**Opción A: desde la web, sin instalar nada**
+
+1. Entra a <https://github.com/new>, nombre `asistencia`, **Public**, **Create repository**.
+2. Clic en **uploading an existing file**.
+3. Arrastra **el contenido** de la carpeta `asistencia` (no la carpeta en sí): `index.html`, `README.md`, y las carpetas `css`, `js` y `supabase`. El archivo `.nojekyll` es oculto; si tu explorador no lo muestra, no pasa nada.
+4. **Commit changes**.
+
+**Opción B: con git**
+
+```bash
+cd asistencia
+git init -b main
+git add .
+git commit -m "Control de asistencia"
+git remote add origin https://github.com/TU-USUARIO/asistencia.git
+git push -u origin main
+```
+
+**Activar Pages**
+
+1. En el repositorio: **Settings → Pages**.
+2. *Build and deployment* → **Source: Deploy from a branch** → Branch **main**, carpeta **/ (root)** → **Save**.
+3. En uno o dos minutos aparece la dirección: `https://TU-USUARIO.github.io/asistencia/`.
+4. Revisa que esa dirección sea la misma del paso 3 (Site URL y Redirect URLs).
+
+Cada vez que cambies un archivo en el repositorio, Pages vuelve a publicar solo.
+
+## Paso 6. Primer uso
+
+1. Abre tu sitio y presiona **Crear cuenta nueva**. **La primera cuenta que se registre queda como administrador**, así que créala tú primero.
+2. Confirma tu correo (si lo dejaste activado) y entra.
+3. Ve a **Empresa**: escribe el nombre, revisa la zona horaria y sube el **logo** → **Guardar**.
+4. Comparte la dirección con tu equipo. Cada quien crea su cuenta y queda **pendiente**.
+5. En **Trabajadores**, activa a cada persona (y ponle su número de empleado si quieres). Puedes hacer administrador a otra persona desde ahí.
+6. Opcional: cuando todos estén registrados, en Supabase → *Authentication → Sign In / Providers* desactiva **Allow new users to sign up**. Para alguien nuevo después, invítalo desde *Authentication → Users → Invite user*; entra pendiente y lo activas en la app.
+
+## Uso diario
+
+- **Marcar**: cada trabajador entra con su cuenta (en su teléfono o en una computadora/tableta en la entrada) y presiona el botón.
+- **Olvidó marcar**: el administrador lo agrega en **Registros → Agregar marcaje**, con una nota del motivo.
+- **Exportar**: en **Registros**, elige fechas → **Descargar CSV** o **Reporte imprimible → Imprimir o guardar PDF**.
+
+## Probar en tu computadora
+
+```bash
+cd asistencia
+python3 -m http.server 8080
+# abre http://localhost:8080
+```
+
+Con `js/config.js` vacío abre el **modo demo**; con tus llaves se conecta a Supabase. (Abrir `index.html` con doble clic no funciona porque usa módulos de JavaScript: hace falta un servidor, aunque sea local.)
+
+---
+
+## Decisiones que tomé por defecto (se pueden cambiar)
+
+- **Hora oficial**: la del servidor al momento de marcar.
+- **Alternancia**: entrada → salida → entrada…; no se permiten dos iguales seguidas.
+- **Turno nocturno**: una jornada cuenta para el día de su entrada (22:00 a 06:00 = 8 h el día que entró).
+- **Zona horaria**: `America/Mexico_City` para mostrar horas y cortar los días en reportes; se cambia en *Empresa*.
+- **Altas**: registro abierto con activación por un administrador; el primer registro es administrador.
+- **Bajas**: se desactiva al trabajador y su historial se conserva.
+- **Sin** ubicación GPS, foto ni cálculo de horas extra o retardos.
+- **Logo**: se guarda en la base de datos, reducido a 600 px de ancho máximo.
+
+## Límites del plan gratuito
+
+- Supabase **pausa los proyectos gratuitos que pasan una semana sin actividad**. Con uso diario no ocurre; si pasa, se reactiva desde el panel. Revisa los límites actuales en <https://supabase.com/pricing>.
+- Como respaldo, descarga el CSV detallado cada mes.
+
+## Si algo falla
+
+| Síntoma | Causa probable |
+|---|---|
+| Se queda en modo demo | `js/config.js` vacío o no se subió el cambio a GitHub. |
+| "No se encontró tu perfil" | No se corrió `esquema.sql`, o la cuenta se creó antes de correrlo. Corre el SQL y crea la cuenta de nuevo. |
+| El enlace del correo lleva a otra página o a localhost | *Site URL* / *Redirect URLs* no coinciden con tu dirección de GitHub Pages. |
+| "Tu cuenta está pendiente" | Un administrador debe activarla en *Trabajadores*. |
+| Página 404 en GitHub Pages | Pages no está activado, o `index.html` no está en la raíz del repositorio. |
+| No llegan los correos | Límite del correo integrado de Supabase; espera, configura SMTP o desactiva la confirmación. |
