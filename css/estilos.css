@@ -50,14 +50,18 @@ main{padding-block:28px 60px}
 .acceso form{padding:48px clamp(20px,5vw,64px);display:grid;gap:14px;align-content:center;max-width:520px}
 .enlace{background:none;border:0;padding:0;min-height:auto;text-decoration:underline;color:var(--suave);font-weight:400}
 
-/* Reloj */
-.reloj{display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));align-items:stretch}
-.reloj .cara{background:var(--ink);color:var(--bg);border-radius:10px;padding:clamp(24px,4vw,44px);display:grid;gap:10px;align-content:center}
-.reloj .hora{font-size:clamp(64px,12vw,132px);font-weight:700;line-height:.95;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
-.reloj .dia{font-size:18px;opacity:.8;text-transform:capitalize}
+/* Reloj: una columna en teléfono y tableta; reloj + panel lado a lado en escritorio.
+   El tamaño de la hora se calcula con el ANCHO DE SU TARJETA (unidades cqi),
+   así HH:MM:SS siempre cabe completo, sin importar la pantalla. */
+.reloj{display:grid;gap:24px;grid-template-columns:minmax(0,1fr);align-items:stretch}
+@media(min-width:1000px){.reloj{grid-template-columns:minmax(0,1.7fr) minmax(320px,1fr)}}
+.cara,.k-reloj{container-type:inline-size;background:#141210;color:#efeae4;border-radius:10px;padding:clamp(20px,4vw,44px);display:grid;gap:10px;align-content:center;overflow:hidden}
+.hora{font-size:clamp(36px,9vw,120px);font-size:min(19cqi,170px);font-weight:700;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.01em;white-space:nowrap}
+.dia{font-size:clamp(15px,2.2vw,20px);opacity:.8;text-transform:capitalize}
 .estado{display:inline-flex;align-items:center;gap:8px;font-weight:500}
 .punto{width:12px;height:12px;border-radius:50%;background:var(--suave)}
 .estado.dentro .punto{background:#5cc17e}
+.cara .punto{background:#8b847c}
 .marcar{display:grid;gap:16px;align-content:center}
 .marcar button.enorme{min-height:120px;font-size:clamp(24px,3vw,32px);font-weight:700;border-radius:10px}
 .marcar button.enorme.salida{background:var(--ink);border-color:var(--ink);color:var(--bg)}
@@ -88,6 +92,25 @@ td.num,th.num{text-align:end;font-variant-numeric:tabular-nums}
 #aviso{position:fixed;inset-inline:0;bottom:20px;display:grid;justify-items:center;pointer-events:none;z-index:50}
 #aviso div{background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:8px;max-width:min(560px,92vw);box-shadow:0 6px 24px #0004}
 #aviso div.error{background:var(--acento);color:#fff}
+/* Pantalla de kiosco */
+.kiosco{min-height:100vh;display:grid;grid-template-columns:minmax(0,1fr);gap:20px;padding:clamp(12px,2vw,24px)}
+@media(min-width:1000px){.kiosco{grid-template-columns:minmax(0,1.3fr) minmax(380px,1fr)}}
+.k-reloj{align-content:center;gap:12px}
+.k-reloj img{max-height:80px;max-width:220px;object-fit:contain;background:#fff;border-radius:6px;padding:6px}
+.k-empresa{font-size:clamp(18px,2.4vw,26px);font-weight:700;margin:0}
+.k-reloj .enlace{color:#a9a199;justify-self:start;margin-top:12px}
+.k-panel{background:var(--panel);border:1px solid var(--linea);border-radius:10px;padding:clamp(16px,3vw,28px);display:grid;align-content:start;gap:14px;overflow:auto}
+.k-nombres{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr))}
+.k-nombres button{min-height:76px;display:grid;justify-items:start;align-content:center;text-align:start;gap:2px;padding:10px 16px;border-color:var(--linea);background:var(--fila)}
+.k-nombres button b{font-size:19px}.k-nombres button span{font-size:13px;color:var(--suave);font-weight:400}
+.k-nombres button:hover{border-color:var(--acento)}
+.k-qr{display:grid;justify-items:center;text-align:center;gap:10px}
+.qr-caja{background:#fff;border-radius:8px;padding:10px;width:min(100%,340px);aspect-ratio:1;display:grid;place-items:center}
+.qr-caja svg{width:100%;height:100%}
+.barra-tiempo{width:min(100%,340px);height:8px;background:var(--linea);border-radius:99px;overflow:hidden}
+.barra-tiempo div{height:100%;width:100%;background:var(--acento);transition:width .25s linear}
+.k-listo .palomita{font-size:96px;line-height:1;color:var(--ok);font-weight:700}
+
 #modal{position:fixed;inset:0;background:#0007;display:grid;place-items:center;padding:16px;z-index:40}
 #modal[hidden]{display:none}
 #modal .caja{background:var(--panel);border-radius:10px;padding:24px;width:min(480px,100%);display:grid;gap:14px;max-height:92vh;overflow:auto}
@@ -124,3 +147,38 @@ td.num,th.num{text-align:end;font-variant-numeric:tabular-nums}
 }
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--suave);font-size:12px}.stack td:empty{display:none}.hoja{padding:20px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* Trabajadores: alta, baja y registro de cada persona (solo administrador) */
+.fila-titulo{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.fila-titulo h2{margin:0}
+.pila{display:grid;gap:14px}
+button.peligro{border-color:var(--acento);color:var(--acento)}
+button.peligro:hover{background:var(--acento);color:#fff}
+tr.inactivo td{color:var(--suave)}
+tr.inactivo input,tr.inactivo select{opacity:.75}
+td .enlace{font-size:13px;margin-top:4px}
+table .enlace{color:var(--ink);text-decoration-color:var(--acento);text-underline-offset:3px;font-size:inherit;text-align:start}
+table .enlace:hover,.pres-lista .enlace:hover{color:var(--acento)}
+.filtro-persona{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;border-left:4px solid var(--acento)}
+.filtro-persona h3{margin:2px 0 4px;font-size:22px}
+
+/* Dentro / fuera en vivo */
+.presencia{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:8px 0 20px}
+.pres-tarjeta{display:grid;justify-items:start;gap:2px;text-align:start;padding:16px 18px;border-radius:8px;border:1px solid var(--linea);background:var(--panel);min-height:auto;font-weight:400;cursor:pointer}
+.pres-tarjeta b{font-size:clamp(32px,6vw,44px);line-height:1;font-variant-numeric:tabular-nums}
+.pres-tarjeta span{font-size:14px;color:var(--suave)}
+.pres-tarjeta.dentro b{color:#2f7d4a}
+@media (prefers-color-scheme:dark){.pres-tarjeta.dentro b{color:#6cc28a}}
+.pres-tarjeta[aria-expanded=true]{border-color:var(--acento);box-shadow:inset 0 0 0 1px var(--acento)}
+.pres-vivo{grid-column:1/-1;margin:0;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--suave)}
+.pres-vivo .punto{width:8px;height:8px;background:#2f9e57;animation:latido 2s ease-in-out infinite}
+@keyframes latido{50%{opacity:.3}}
+@media (prefers-reduced-motion:reduce){.pres-vivo .punto{animation:none}}
+.pres-lista{grid-column:1/-1;background:var(--panel);border:1px solid var(--linea);border-radius:8px;padding:16px 18px}
+.pres-lista h3{margin:0 0 8px;font-size:16px}
+.pres-lista ul{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.pres-lista li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;padding:8px 0;border-bottom:1px solid var(--linea)}
+.pres-lista li:last-child{border-bottom:0}
+.pres-lista .enlace{color:var(--ink);font-weight:500;font-size:16px;text-decoration-color:var(--acento)}
+@media (min-width:1000px){.presencia{grid-template-columns:repeat(4,minmax(0,1fr))}.pres-vivo{grid-column:3/-1;align-self:end}}
+@media print{.presencia,.filtro-persona button{display:none}}

@@ -5,11 +5,45 @@ import * as T from './tiempo.js';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const E = { api: null, user: null, perfil: null, cfg: null, vista: 'reloj', recuperando: false, tick: null, perfiles: [], reg: null, hist: null };
+const E = { api: null, user: null, perfil: null, cfg: null, vista: 'reloj', recuperando: false, tick: null, perfiles: [], reg: null, hist: null, kiosco: null, pase: null, presTimer: null, presAbierto: null };
+// Almacenamiento seguro (algunos navegadores lo bloquean).
+const guardado = {
+  leer(tipo, k) { try { return window[tipo].getItem(k); } catch { return null; } },
+  poner(tipo, k, v) { try { v == null ? window[tipo].removeItem(k) : window[tipo].setItem(k, v); } catch { /* sin almacenamiento */ } },
+};
+const LLAVE_KIOSCO = 'asistencia-kiosco', LLAVE_PASE = 'asistencia-pase';
+function ponerPase(v) { E.pase = v || null; guardado.poner('sessionStorage', LLAVE_PASE, E.pase); }
+// El QR del kiosco abre la app con #pase=<32 caracteres>. Se toma y se limpia de la barra.
+function leerPaseDeDireccion() {
+  const m = /^#pase=([0-9a-f]{32})$/i.exec(location.hash);
+  if (m) {
+    ponerPase(m[1].toLowerCase());
+    try { history.replaceState(null, '', location.pathname + location.search); } catch { /* sin historial */ }
+  } else {
+    E.pase = guardado.leer('sessionStorage', LLAVE_PASE);
+  }
+}
 const tz = () => E.cfg?.zona_horaria || 'America/Mexico_City';
 const esAdmin = () => E.perfil?.rol === 'admin' && E.perfil?.activo;
 const hoyISO = () => T.fechaISO(new Date(), tz());
 const nombreDe = (id) => E.perfiles.find((p) => p.id === id)?.nombre || '(sin nombre)';
+// Nombre que abre el registro de esa persona (solo lo ve el administrador).
+const enlaceNombre = (id, texto) => (esAdmin()
+  ? `<button type="button" class="enlace" data-ver="${esc(id)}" title="Ver su registro">${esc(texto ?? nombreDe(id))}</button>`
+  : esc(texto ?? nombreDe(id)));
+function verRegistro(id) {
+  if (!esAdmin()) return;
+  const hoy = hoyISO();
+  E.reg ??= { desde: hoy.slice(0, 8) + '01', hasta: hoy, usuario: '', modo: 'jornadas', datos: [] };
+  E.reg.usuario = id;
+  E.vista = 'registros';
+  marco($('#app'));
+  window.scrollTo?.(0, 0);
+}
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest?.('[data-ver]');
+  if (b) { ev.preventDefault(); verRegistro(b.dataset.ver); }
+});
 
 function aviso(texto, error = false) {
   const d = document.createElement('div');
@@ -52,6 +86,9 @@ function confirmar(texto, etiqueta = 'Sí, borrar') {
 
 // ------------------------------------------------------------ arranque
 async function iniciar() {
+  leerPaseDeDireccion();
+  E.kiosco = guardado.leer('localStorage', LLAVE_KIOSCO);
+  window.addEventListener('hashchange', () => { if (/^#pase=/.test(location.hash)) { leerPaseDeDireccion(); if (!E.kiosco) render(); } });
   try {
     E.api = await crearApi();
   } catch (e) {
@@ -84,8 +121,10 @@ function render() {
   E.tick = null;
   const app = $('#app');
   if (E.recuperando) return vistaNuevaContrasena(app);
+  if (E.kiosco) return vistaKiosco(app);
   if (!E.user) return vistaAcceso(app);
   if (!E.perfil) return vistaPendiente(app, 'No se pudo cargar tu perfil.');
+  if (!E.perfil.activo && E.perfil.baja_en) return vistaPendiente(app, 'Tu cuenta fue dada de baja. Ya no puedes marcar ni ver registros. Si es un error, habla con un administrador.');
   if (!E.perfil.activo) return vistaPendiente(app, 'Tu cuenta está pendiente de activación. Pide a un administrador que la active.');
   marco(app);
 }
@@ -107,6 +146,8 @@ function vistaAcceso(app, modo = 'entrar') {
         <button class="primario" type="button" data-demo="u1">Entrar como administradora (Ana)</button>
         <button type="button" data-demo="u2">Entrar como trabajador (Luis)</button>
         <button type="button" data-demo="u3">Entrar como trabajadora (María)</button>
+        <button type="button" id="kiosco-demo">Abrir la pantalla de kiosco</button>
+        <p class="nota">La pantalla de kiosco es la que va en la entrada: el trabajador toca su nombre y escanea el QR con su teléfono.</p>
       </form>`
     : `<form id="f" novalidate>
         <h2>${titulos[modo]}</h2>
@@ -119,13 +160,25 @@ function vistaAcceso(app, modo = 'entrar') {
           ${modo !== 'recuperar' ? '<button type="button" class="enlace" data-modo="recuperar">Olvidé mi contraseña</button>' : ''}
         </div>
         ${modo === 'registrar' ? '<p class="nota">Tu cuenta quedará pendiente hasta que un administrador la active.</p>' : ''}
+        <button type="button" class="enlace" id="usar-kiosco">Usar este dispositivo como pantalla de kiosco</button>
       </form>`;
   app.innerHTML = `${cintaDemo()}<div class="acceso">
     <div class="lado">${logoImg()}<h1>${esc(E.cfg.empresa_nombre)}</h1>
       <div class="grande" id="hora-acceso">--:--</div><div id="dia-acceso" style="text-transform:capitalize"></div>
       <p style="opacity:.75">Registro de entradas y salidas</p></div>
     ${formulario}</div>`;
+  if (E.pase) $('#f').insertAdjacentHTML('afterbegin', '<p class="panel" style="border-color:var(--acento)"><b>QR recibido.</b> Entra con tu cuenta para marcar; el QR dura 60 segundos.</p>');
   enlazarDemo();
+  if ($('#kiosco-demo')) $('#kiosco-demo').onclick = () => activarKiosco(E.api.llaveDemo);
+  if ($('#usar-kiosco')) $('#usar-kiosco').onclick = () => modal(`<h3>Pantalla de kiosco</h3>
+      <p class="nota">Pega la llave del kiosco. Un administrador la obtiene en <b>Empresa → Pantalla de kiosco</b>.</p>
+      <label>Llave del kiosco<input id="llave" autocomplete="off" spellcheck="false"></label>
+      <div class="fila-acciones"><button class="primario" id="ok-llave">Activar</button><button data-cerrar>Cancelar</button></div>`,
+  (caja, cerrar) => { $('#ok-llave', caja).onclick = (ev) => intentar(async () => {
+    const llave = $('#llave', caja).value.trim();
+    await E.api.kioscoTrabajadores(llave);   // valida la llave
+    cerrar(); activarKiosco(llave);
+  }, ev.currentTarget); });
   E.tick = () => { const n = new Date(); $('#hora-acceso').textContent = T.horaHM(n, tz()); $('#dia-acceso').textContent = T.fechaLarga(n, tz()); };
   E.tick();
   $$('[data-demo]').forEach((b) => (b.onclick = () => E.api.entrarComo(b.dataset.demo)));
@@ -189,6 +242,7 @@ function marco(app) {
   $('#salir').onclick = () => E.api.salir();
   const vistas = { reloj: vistaReloj, historial: vistaHistorial, registros: vistaRegistros, trabajadores: vistaTrabajadores, empresa: vistaEmpresa };
   E.tick = null;
+  clearInterval(E.presTimer); E.presTimer = null;
   (vistas[E.vista] || vistaReloj)($('#main')).catch((e) => aviso(e.message, true));
 }
 
@@ -205,6 +259,11 @@ async function vistaReloj(main) {
   const cerradas = T.jornadas(deHoy, zona).reduce((s, j) => s + (j.ms || 0), 0);
   const inicio = dentro ? new Date(ult.marcado_en) : null;
   const inicioHoy = T.inicioDia(hoy, zona);
+  const exigeQR = !!E.cfg.exigir_qr;
+  const bloqueado = exigeQR && !E.pase;
+  const avisoQR = E.pase
+    ? '<p class="panel" style="border-color:var(--ok)"><b>QR del kiosco listo.</b> Presiona el botón para marcar (dura 60 segundos).</p>'
+    : exigeQR ? '<p class="panel">Para marcar, toca tu nombre en la <b>pantalla de la entrada</b> y escanea el QR con este teléfono.</p>' : '';
   main.innerHTML = `<div class="reloj">
     <div class="cara">
       <div class="dia" id="dia"></div>
@@ -213,8 +272,9 @@ async function vistaReloj(main) {
     </div>
     <div class="marcar">
       <h2>${dentro ? 'Termina tu jornada' : 'Empieza tu jornada'}</h2>
+      ${avisoQR}
       <label>Nota (opcional)<input id="nota" maxlength="300" placeholder="Ej. salida a comisión"></label>
-      <button class="enorme ${dentro ? 'salida' : 'primario'}" id="marcar">${dentro ? 'Marcar salida' : 'Marcar entrada'}</button>
+      <button class="enorme ${dentro ? 'salida' : 'primario'}" id="marcar" ${bloqueado ? 'disabled' : ''}>${dentro ? 'Marcar salida' : 'Marcar entrada'}</button>
       <div class="cifras">
         <div><b id="horas-hoy">—</b><span>Trabajado hoy</span></div>
         <div><b>${ult ? T.horaHM(new Date(ult.marcado_en), zona) : '—'}</b><span>Último marcaje${ult ? ` (${ult.tipo})` : ''}</span></div>
@@ -230,7 +290,14 @@ async function vistaReloj(main) {
   };
   E.tick();
   $('#marcar').onclick = (ev) => intentar(async () => {
-    const m = await E.api.marcar(dentro ? 'salida' : 'entrada', $('#nota').value);
+    let m;
+    try {
+      m = await E.api.marcar(dentro ? 'salida' : 'entrada', $('#nota').value, E.pase);
+    } catch (e) {
+      if (/QR/.test(e.message) && E.pase) { ponerPase(null); await vistaReloj(main); }
+      throw e;
+    }
+    ponerPase(null);
     aviso(`${m.tipo === 'entrada' ? 'Entrada' : 'Salida'} registrada a las ${T.horaHM(new Date(m.marcado_en), zona)}.`);
     await vistaReloj(main);
   }, ev.currentTarget);
@@ -270,7 +337,7 @@ function tablaJornadas(js, conNombre) {
   if (!js.length) return '<p class="vacio">No hay registros en este periodo.</p>';
   const zona = tz();
   return `<div class="scroll"><table class="stack"><thead><tr>${conNombre ? '<th>Trabajador</th>' : ''}<th>Fecha</th><th>Entrada</th><th>Salida</th><th class="num">Horas</th><th>Observaciones</th></tr></thead><tbody>
-    ${js.map((j) => `<tr>${conNombre ? `<td>${esc(nombreDe(j.usuario_id))}</td>` : ''}
+    ${js.map((j) => `<tr>${conNombre ? `<td>${enlaceNombre(j.usuario_id)}</td>` : ''}
       <td>${esc(T.fechaCorta(T.inicioDia(j.fecha, zona), zona))}</td>
       <td>${j.entrada ? T.horaHM(new Date(j.entrada.marcado_en), zona) : '—'}</td>
       <td>${j.salida ? T.horaHM(new Date(j.salida.marcado_en), zona) : '—'}</td>
@@ -286,7 +353,17 @@ async function vistaRegistros(main) {
   E.perfiles = await E.api.perfiles();
   if (!main.isConnected) return;
   const R = E.reg;
+  const persona = R.usuario ? E.perfiles.find((p) => p.id === R.usuario) : null;
   main.innerHTML = `<h2>Registros de asistencia</h2>
+    <section class="presencia" aria-label="Quién está dentro ahora">
+      <button type="button" class="pres-tarjeta dentro" data-pres="dentro" aria-expanded="false"><b id="pres-dentro">…</b><span>Dentro ahora</span></button>
+      <button type="button" class="pres-tarjeta fuera" data-pres="fuera" aria-expanded="false"><b id="pres-fuera">…</b><span>Fuera ahora</span></button>
+      <p class="pres-vivo"><span class="punto" aria-hidden="true"></span><span id="pres-hora">Actualizando…</span></p>
+      <div id="pres-lista" class="pres-lista" hidden></div>
+    </section>
+    ${persona ? `<div class="filtro-persona panel"><div><span class="nota">Registro de</span><h3>${esc(persona.nombre)}</h3>
+      <span class="nota">${esc(persona.email || '')}${persona.numero_empleado ? ' · No. ' + esc(persona.numero_empleado) : ''}${persona.activo ? '' : persona.baja_en ? ' · Dado de baja' : ' · Pendiente'}</span></div>
+      <button type="button" id="ver-todos">Ver a todos</button></div>` : ''}
     <form class="fila-acciones panel" id="f">
       <label>Desde<input type="date" name="desde" value="${R.desde}" required></label>
       <label>Hasta<input type="date" name="hasta" value="${R.hasta}" required></label>
@@ -334,14 +411,55 @@ async function vistaRegistros(main) {
   if ($('#copiar')) $('#copiar').onclick = async () => { try { await navigator.clipboard.writeText(csvJornadas(R.datos).slice(1)); aviso('CSV copiado. Pégalo en Excel o en un archivo .csv.'); } catch { aviso('No se pudo copiar desde aquí.', true); } };
   $('#imprimir').onclick = () => abrirReporte(R);
   $('#nuevo').onclick = () => modalMarcaje(null, recargar);
+  if ($('#ver-todos')) $('#ver-todos').onclick = () => { R.usuario = ''; marco($('#app')); };
+  iniciarPresencia(main);
   await recargar();
 }
+
+// Tarjetas "Dentro ahora" / "Fuera ahora": se actualizan solas cada 20 segundos.
+const CADA_PRESENCIA = 20000;
+function iniciarPresencia(main) {
+  let datos = [];
+  const zona = tz();
+  const pintarLista = () => {
+    const caja = $('#pres-lista');
+    if (!caja) return;
+    $$('[data-pres]').forEach((b) => b.setAttribute('aria-expanded', String(b.dataset.pres === E.presAbierto)));
+    if (!E.presAbierto) { caja.hidden = true; return; }
+    const dentro = E.presAbierto === 'dentro';
+    const gente = datos.filter((p) => p.dentro === dentro);
+    caja.hidden = false;
+    caja.innerHTML = `<h3>${dentro ? 'Dentro ahora' : 'Fuera ahora'} (${gente.length})</h3>` + (gente.length
+      ? `<ul>${gente.map((p) => `<li>${enlaceNombre(p.id, p.nombre)}<span class="nota">${p.ultimo_marcaje
+          ? `${dentro ? 'Entró' : 'Salió'}: ${esc(T.fechaHora(new Date(p.ultimo_marcaje), zona))}` : 'Sin marcajes'}</span></li>`).join('')}</ul>`
+      : `<p class="vacio">${dentro ? 'Nadie está dentro.' : 'Todos están dentro.'}</p>`);
+  };
+  const actualizar = async () => {
+    if (!main.isConnected) { clearInterval(E.presTimer); E.presTimer = null; return; }
+    if (document.hidden) return;
+    try {
+      datos = await E.api.presencia();
+      if (!main.isConnected) return;
+      $('#pres-dentro').textContent = datos.filter((p) => p.dentro).length;
+      $('#pres-fuera').textContent = datos.filter((p) => !p.dentro).length;
+      $('#pres-hora').textContent = `En vivo · actualizado ${T.horaSeg(new Date(), zona)}`;
+      pintarLista();
+    } catch (e) {
+      if ($('#pres-hora')) $('#pres-hora').textContent = 'No se pudo actualizar: ' + e.message;
+    }
+  };
+  $$('[data-pres]').forEach((b) => (b.onclick = () => { E.presAbierto = E.presAbierto === b.dataset.pres ? null : b.dataset.pres; pintarLista(); }));
+  clearInterval(E.presTimer);
+  E.presTimer = setInterval(actualizar, CADA_PRESENCIA);
+  actualizar();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && E.presTimer && E.vista === 'registros') $('[data-pres]') && iniciarPresencia($('#main')); });
 
 function tablaMarcajes(datos) {
   if (!datos.length) return '<p class="vacio">No hay marcajes en este periodo.</p>';
   const zona = tz();
   return `<div class="scroll"><table class="stack"><thead><tr><th>Trabajador</th><th>Fecha y hora</th><th>Tipo</th><th>Origen</th><th>Nota</th><th></th></tr></thead><tbody>
-    ${[...datos].reverse().map((m) => `<tr><td>${esc(nombreDe(m.usuario_id))}</td>
+    ${[...datos].reverse().map((m) => `<tr><td>${enlaceNombre(m.usuario_id)}</td>
       <td>${esc(T.fechaHora(new Date(m.marcado_en), zona))}</td>
       <td><span class="etiqueta ${m.tipo === 'entrada' ? 'ok' : ''}">${m.tipo === 'entrada' ? 'Entrada' : 'Salida'}</span></td>
       <td>${m.manual ? `Manual (${esc(nombreDe(m.registrado_por))})` : 'Reloj'}</td><td>${esc(m.nota || '')}</td>
@@ -445,33 +563,103 @@ function abrirReporte(R) {
 
 // ------------------------------------------------------------ trabajadores (admin)
 async function vistaTrabajadores(main) {
-  E.perfiles = await E.api.perfiles();
+  const [perfiles, altas] = await Promise.all([E.api.perfiles(), E.api.altas().catch(() => [])]);
+  E.perfiles = perfiles;
   if (!main.isConnected) return;
-  const lista = [...E.perfiles].sort((a, b) => a.activo - b.activo || a.nombre.localeCompare(b.nombre));
-  const pend = lista.filter((p) => !p.activo).length;
-  main.innerHTML = `<h2>Trabajadores</h2>
-    <p class="nota">Cada persona crea su cuenta desde la pantalla de acceso y queda <b>pendiente</b> hasta que la actives aquí. Para dar de baja a alguien, desactívalo: su historial se conserva.${pend ? ` Hay <b>${pend}</b> pendiente(s).` : ''}</p>
-    <div class="panel"><div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>No. empleado</th><th>Correo</th><th>Rol</th><th>Activo</th><th></th></tr></thead><tbody>
-    ${lista.map((p) => `<tr data-id="${esc(p.id)}">
-      <td><input data-c="nombre" value="${esc(p.nombre)}" maxlength="120" aria-label="Nombre"></td>
+  const estado = (p) => (p.activo ? 0 : p.baja_en ? 2 : 1);   // 0 activo, 1 pendiente, 2 dado de baja
+  const lista = [...perfiles].sort((a, b) => estado(a) - estado(b) || a.nombre.localeCompare(b.nombre));
+  const pend = lista.filter((p) => estado(p) === 1).length;
+  const zona = tz();
+  main.innerHTML = `<div class="fila-titulo"><h2>Trabajadores</h2><button class="primario" id="agregar">+ Agregar trabajador</button></div>
+    <p class="nota">Agrega a cada trabajador con su correo. Después esa persona crea su cuenta con ese mismo correo en la pantalla de acceso y entra ya activa.
+      <b>Dar de baja</b> le quita el acceso: ya no puede marcar ni aparece en el kiosco, pero su historial se conserva para los reportes y puedes reactivarlo.${pend ? ` Hay <b>${pend}</b> cuenta(s) pendiente(s) de activar.` : ''}</p>
+    <label class="check panel" style="display:flex"><input type="checkbox" id="solo-altas" ${E.cfg.solo_dados_de_alta ? 'checked' : ''}>
+      <span>Solo pueden crear cuenta los correos que yo agregue (recomendado). Si está apagado, cualquiera puede registrarse y queda pendiente.</span></label>
+    ${altas.length ? `<h3>Por crear su cuenta (${altas.length})</h3>
+    <div class="panel"><div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Correo</th><th>No. empleado</th><th>Rol</th><th></th></tr></thead><tbody>
+      ${altas.map((a) => `<tr><td>${esc(a.nombre)}</td><td>${esc(a.email)}</td><td>${esc(a.numero_empleado || '')}</td>
+        <td>${a.rol === 'admin' ? 'Administrador' : 'Trabajador'}</td>
+        <td><button class="chico" data-quitar="${esc(a.email)}">Quitar</button></td></tr>`).join('')}
+    </tbody></table></div></div>` : ''}
+    <h3>Con cuenta (${lista.length})</h3>
+    <div class="panel"><div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>No. empleado</th><th>Correo</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>
+    ${lista.map((p) => {
+      const yo = p.id === E.perfil.id;
+      const etiqueta = p.activo ? '<span class="etiqueta ok">Activo</span>'
+        : p.baja_en ? `<span class="etiqueta">Dado de baja ${esc(T.fechaCorta(new Date(p.baja_en), zona))}</span>`
+        : '<span class="etiqueta alerta">Pendiente</span>';
+      const accion = p.activo
+        ? (yo ? '' : `<button class="chico peligro" data-baja="${esc(p.id)}">Dar de baja</button>`)
+        : `<button class="chico" data-alta="${esc(p.id)}">${p.baja_en ? 'Reactivar' : 'Activar'}</button>`;
+      return `<tr data-id="${esc(p.id)}" class="${p.activo ? '' : 'inactivo'}">
+      <td><input data-c="nombre" value="${esc(p.nombre)}" maxlength="120" aria-label="Nombre">
+        <div>${enlaceNombre(p.id, 'Ver registro →')}</div></td>
       <td><input data-c="numero_empleado" value="${esc(p.numero_empleado || '')}" maxlength="30" aria-label="Número de empleado" style="max-width:120px"></td>
-      <td>${esc(p.email || '')} ${p.activo ? '' : '<span class="etiqueta alerta">Pendiente</span>'}</td>
+      <td>${esc(p.email || '')}</td>
       <td><select data-c="rol" aria-label="Rol"><option value="usuario">Trabajador</option><option value="admin" ${p.rol === 'admin' ? 'selected' : ''}>Administrador</option></select></td>
-      <td><label class="check"><input type="checkbox" data-c="activo" ${p.activo ? 'checked' : ''}> <span>Sí</span></label></td>
-      <td><button class="chico primario" data-guardar>Guardar</button></td></tr>`).join('')}
+      <td>${etiqueta}</td>
+      <td style="white-space:nowrap"><button class="chico primario" data-guardar>Guardar</button> ${accion}</td></tr>`;
+    }).join('')}
     </tbody></table></div></div>`;
+
+  const recargar = () => vistaTrabajadores(main);
+  $('#agregar').onclick = () => modalAgregar(recargar);
+  $('#solo-altas').onchange = (ev) => intentar(async () => {
+    await E.api.guardarConfig({ solo_dados_de_alta: ev.target.checked });
+    E.cfg.solo_dados_de_alta = ev.target.checked;
+    aviso(ev.target.checked ? 'Listo: solo los correos que agregues pueden crear cuenta.' : 'Listo: cualquiera puede registrarse y queda pendiente.');
+  });
+  $$('[data-quitar]').forEach((b) => (b.onclick = async () => {
+    if (await confirmar(`¿Quitar a ${b.dataset.quitar} de la lista? Ya no entrará activo si crea su cuenta.`, 'Sí, quitar')) {
+      intentar(async () => { await E.api.quitarAlta(b.dataset.quitar); aviso('Quitado de la lista.'); await recargar(); });
+    }
+  }));
+  $$('[data-baja]').forEach((b) => (b.onclick = async () => {
+    const p = perfiles.find((x) => x.id === b.dataset.baja);
+    if (!(await confirmar(`¿Dar de baja a ${p.nombre}? Ya no podrá entrar ni marcar y no aparecerá en el kiosco. Su historial se conserva y puedes reactivarlo cuando quieras.`, 'Sí, dar de baja'))) return;
+    intentar(async () => { await E.api.darDeBaja(p.id, true); aviso(`${p.nombre} quedó dado de baja.`); await recargar(); });
+  }));
+  $$('[data-alta]').forEach((b) => (b.onclick = () => {
+    const p = perfiles.find((x) => x.id === b.dataset.alta);
+    intentar(async () => { await E.api.darDeBaja(p.id, false); aviso(`${p.nombre} quedó activo.`); await recargar(); }, b);
+  }));
   $$('[data-guardar]').forEach((b) => (b.onclick = () => {
     const tr = b.closest('tr');
     const c = {};
-    $$('[data-c]', tr).forEach((i) => (c[i.dataset.c] = i.type === 'checkbox' ? i.checked : i.value.trim()));
+    $$('[data-c]', tr).forEach((i) => (c[i.dataset.c] = i.value.trim()));
     if (!c.nombre) return aviso('El nombre no puede quedar vacío.', true);
     intentar(async () => {
       await E.api.actualizarPerfil(tr.dataset.id, c);
       aviso('Cambios guardados.');
       if (tr.dataset.id === E.perfil.id) { await cargarSesion(); return; }
-      await vistaTrabajadores(main);
+      await recargar();
     }, b);
   }));
+}
+
+function modalAgregar(alGuardar) {
+  modal(`<h2>Agregar trabajador</h2>
+    <form id="fa" class="pila">
+      <label>Nombre completo<input name="nombre" required maxlength="120" autocomplete="off"></label>
+      <label>Correo<input name="email" type="email" required autocomplete="off" placeholder="nombre@correo.com"></label>
+      <label>No. de empleado (opcional)<input name="numero" maxlength="30" autocomplete="off"></label>
+      <label>Rol<select name="rol"><option value="usuario">Trabajador</option><option value="admin">Administrador</option></select></label>
+      <p class="nota">Con ese correo la persona crea su cuenta (pantalla de acceso, "Crear cuenta") y entra ya activa.</p>
+      <div class="fila-acciones"><button class="primario">Agregar</button><button type="button" data-cerrar>Cancelar</button></div>
+    </form>`, (caja, cerrar) => {
+    $('#fa', caja).onsubmit = (ev) => {
+      ev.preventDefault();
+      const d = Object.fromEntries(new FormData(ev.target));
+      intentar(async () => {
+        const r = await E.api.agregarTrabajador(d);
+        cerrar();
+        aviso(r === 'existente'
+          ? `${d.nombre} ya tenía cuenta: quedó activo con estos datos.`
+          : `Listo. Pide a ${d.nombre} que cree su cuenta con ${d.email.trim().toLowerCase()}; entrará ya activo.`);
+        await alGuardar();
+      }, $('button.primario', ev.target));
+    };
+  });
 }
 
 // ------------------------------------------------------------ empresa (admin)
@@ -483,8 +671,17 @@ async function vistaEmpresa(main) {
       <form class="panel" id="f" style="display:grid;gap:14px;align-content:start">
         <label>Nombre de la empresa<input name="empresa_nombre" value="${esc(E.cfg.empresa_nombre)}" required maxlength="120"></label>
         <label>Zona horaria de los reportes<select name="zona_horaria">${zonas.map((z) => `<option ${z === E.cfg.zona_horaria ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></label>
+        <label class="check"><input type="checkbox" name="exigir_qr" ${E.cfg.exigir_qr ? 'checked' : ''}> Exigir el QR de la pantalla de la entrada para marcar</label>
+        <p class="nota" style="margin:0">Si está activo, nadie puede marcar desde casa: hay que tocar su nombre en el kiosco y escanear el QR, que dura 60 segundos y sirve una sola vez.</p>
         <button class="primario">Guardar</button>
       </form>
+      <div class="panel" style="display:grid;gap:14px;align-content:start">
+        <h3>Pantalla de kiosco</h3>
+        <p class="nota" style="margin:0">Una tableta o computadora en la entrada que muestra el reloj y la lista de trabajadores. No necesita cuenta: usa una llave secreta.</p>
+        <button type="button" class="primario" id="k-activar">Activar este dispositivo como kiosco</button>
+        <div class="fila-acciones"><button type="button" id="k-ver">Ver llave para otro dispositivo</button><button type="button" id="k-cambiar">Cambiar llave</button></div>
+        <p class="nota" style="margin:0">Cambiar la llave desconecta todos los kioscos que usaban la anterior.</p>
+      </div>
       <div class="panel" style="display:grid;gap:14px;align-content:start">
         <h3>Logo</h3>
         <div class="logo-vista" id="lv"></div>
@@ -502,17 +699,126 @@ async function vistaEmpresa(main) {
     aviso('Logo listo. Presiona Guardar para aplicarlo.');
   });
   $('#quitar').onclick = () => { logo = null; pintarLogo(); aviso('Presiona Guardar para aplicar.'); };
+  $('#k-activar').onclick = async (ev) => {
+    if (!(await confirmar('Este dispositivo se volverá pantalla de kiosco y se cerrará tu sesión aquí. ¿Continuar?', 'Sí, activar'))) return;
+    intentar(async () => { const llave = await E.api.tokenKiosco(false); await E.api.salir(); activarKiosco(llave); }, ev.currentTarget);
+  };
+  const mostrarLlave = (llave) => modal(`<h3>Llave del kiosco</h3>
+      <p class="nota">En el otro dispositivo abre la app y elige <b>Usar este dispositivo como pantalla de kiosco</b>. Trátala como una contraseña.</p>
+      <input readonly value="${esc(llave)}" id="llave-txt" style="font-family:monospace">
+      <div class="fila-acciones"><button class="primario" id="copiar-llave">Copiar</button><button data-cerrar>Cerrar</button></div>`,
+  (caja) => { $('#copiar-llave', caja).onclick = async () => { try { await navigator.clipboard.writeText(llave); aviso('Llave copiada.'); } catch { $('#llave-txt', caja).select(); aviso('Selecciónala y cópiala a mano.', true); } }; });
+  $('#k-ver').onclick = (ev) => intentar(async () => mostrarLlave(await E.api.tokenKiosco(false)), ev.currentTarget);
+  $('#k-cambiar').onclick = async () => {
+    if (!(await confirmar('¿Cambiar la llave? Los kioscos actuales dejarán de funcionar hasta que pegues la nueva.', 'Sí, cambiar'))) return;
+    intentar(async () => mostrarLlave(await E.api.tokenKiosco(true)));
+  };
   $('#f').onsubmit = (ev) => {
     ev.preventDefault();
     const d = Object.fromEntries(new FormData(ev.target));
     if (!d.empresa_nombre.trim()) return aviso('Escribe el nombre de la empresa.', true);
     intentar(async () => {
-      await E.api.guardarConfig({ empresa_nombre: d.empresa_nombre.trim(), zona_horaria: d.zona_horaria, logo });
+      await E.api.guardarConfig({ empresa_nombre: d.empresa_nombre.trim(), zona_horaria: d.zona_horaria, logo, exigir_qr: !!d.exigir_qr });
       E.cfg = await E.api.config();
       aviso('Datos de la empresa guardados.');
       marco($('#app'));
     }, $('button', ev.target));
   };
+}
+
+// ------------------------------------------------------------ pantalla de kiosco
+const QR_JS = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
+let cargaQR = null;
+function cargarQR() {
+  cargaQR ??= new Promise((res, rej) => {
+    if (window.qrcode) return res(window.qrcode);
+    const sc = Object.assign(document.createElement('script'), { src: QR_JS, async: true });
+    sc.onload = () => (window.qrcode ? res(window.qrcode) : rej(new Error('sin QR')));
+    sc.onerror = () => { cargaQR = null; rej(new Error('No se pudo cargar el generador de QR.')); };
+    document.head.append(sc);
+  });
+  return cargaQR;
+}
+function activarKiosco(llave) {
+  guardado.poner('localStorage', LLAVE_KIOSCO, llave);
+  E.kiosco = llave;
+  render();
+}
+async function vistaKiosco(app) {
+  const zona = tz();
+  let lista = [], temporizador = null, sondeo = null;
+  app.innerHTML = `<div class="kiosco">
+    <section class="k-reloj">${logoImg()}<p class="k-empresa">${esc(E.cfg.empresa_nombre)}</p>
+      <div class="hora" id="k-hora">--:--:--</div><div class="dia" id="k-dia"></div>
+      <button class="enlace k-salir" id="k-salir">Salir del modo kiosco</button></section>
+    <section class="k-panel" id="k-panel"><p class="cargando">Cargando…</p></section></div>`;
+  E.tick = () => { const n = new Date(); const h = $('#k-hora'); if (!h) return; h.textContent = T.horaSeg(n, zona); $('#k-dia').textContent = T.fechaLarga(n, zona); };
+  E.tick();
+  const limpiar = () => { clearInterval(temporizador); clearInterval(sondeo); temporizador = sondeo = null; };
+  $('#k-salir').onclick = async () => {
+    if (!(await confirmar('¿Salir del modo kiosco en este dispositivo?', 'Sí, salir'))) return;
+    limpiar(); guardado.poner('localStorage', LLAVE_KIOSCO, null); E.kiosco = null; render();
+  };
+  const panel = () => $('#k-panel');
+  async function pintarLista() {
+    limpiar();
+    if (!panel()) return;
+    try { lista = await E.api.kioscoTrabajadores(E.kiosco); } catch (e) {
+      panel().innerHTML = `<div class="panel"><h2>Kiosco no autorizado</h2><p>${esc(e.message)}</p><p class="nota">Pide a un administrador la llave nueva (Empresa → Pantalla de kiosco).</p></div>`;
+      return;
+    }
+    if (!panel()) return;
+    panel().innerHTML = `<h2>Toca tu nombre para marcar</h2>
+      <div class="k-nombres">${lista.map((p) => `<button data-uid="${esc(p.id)}"><b>${esc(p.nombre)}</b><span>${p.dentro ? 'Dentro: marcará salida' : 'Fuera: marcará entrada'}</span></button>`).join('') || '<p class="vacio">No hay trabajadores activos.</p>'}</div>`;
+    $$('[data-uid]').forEach((b) => (b.onclick = () => intentar(() => mostrarQR(lista.find((p) => p.id === b.dataset.uid)), b)));
+    temporizador = setInterval(pintarLista, 30000);  // refresca la lista
+  }
+  async function mostrarQR(persona) {
+    limpiar();
+    const { pase, vence_en } = await E.api.kioscoCrearPase(E.kiosco, persona.id);
+    const url = location.origin + location.pathname + '#pase=' + pase;
+    const fin = Date.now() + 60000;   // el servidor también lo vence a los 60 s
+    panel().innerHTML = `<div class="k-qr">
+      <h2>${esc(persona.nombre)}</h2>
+      <p>Escanea con la cámara de <b>tu</b> teléfono (con tu sesión iniciada en la app).</p>
+      <div class="qr-caja" id="qr"><span class="nota">Generando QR…</span></div>
+      <div class="barra-tiempo"><div id="k-barra"></div></div>
+      <p class="nota" id="k-quedan">Vence en 60 s</p>
+      <div class="fila-acciones" style="justify-content:center"><button id="k-cancelar">Cancelar</button>
+        ${E.api.demo ? `<button class="primario" id="k-simular">Simular escaneo en el teléfono de ${esc(persona.nombre.split(' ')[0])}</button>` : ''}</div></div>`;
+    $('#k-cancelar').onclick = pintarLista;
+    if ($('#k-simular')) $('#k-simular').onclick = () => {
+      limpiar(); ponerPase(pase); guardado.poner('localStorage', LLAVE_KIOSCO, null); E.kiosco = null;
+      E.api.entrarComo(persona.id);
+    };
+    try {
+      const qrcode = await cargarQR();
+      const qr = qrcode(0, 'M'); qr.addData(url); qr.make();
+      if ($('#qr')) $('#qr').innerHTML = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+    } catch (e) {
+      if ($('#qr')) $('#qr').innerHTML = `<p class="nota">${esc(e.message)}</p>`;
+    }
+    temporizador = setInterval(() => {
+      const quedan = Math.max(0, fin - Date.now());
+      if (!$('#k-barra')) return limpiar();
+      $('#k-barra').style.width = (quedan / 600) + '%';
+      $('#k-quedan').textContent = `Vence en ${Math.ceil(quedan / 1000)} s`;
+      if (quedan <= 0) { aviso('El QR venció. Toca tu nombre otra vez.'); pintarLista(); }
+    }, 250);
+    sondeo = setInterval(async () => {
+      try {
+        const st = await E.api.kioscoEstadoPase(E.kiosco, pase);
+        if (st.usado && panel()) {
+          limpiar();
+          panel().innerHTML = `<div class="k-qr k-listo"><div class="palomita">✓</div><h2>${st.tipo === 'entrada' ? 'Entrada' : 'Salida'} registrada</h2>
+            <p style="font-size:22px">${esc(persona.nombre)} · ${T.horaHM(new Date(st.marcado_en), zona)}</p></div>`;
+          setTimeout(pintarLista, 4000);
+        }
+      } catch { /* se reintenta */ }
+    }, 2000);
+    void vence_en;
+  }
+  await pintarLista();
 }
 
 function reducirImagen(archivo) {

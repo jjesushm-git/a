@@ -12,6 +12,6 @@
 //  guardados solo en tu navegador).
 // =====================================================================
 export const CONFIG = {
-  SUPABASE_URL: '',        // ej. 'https://abcdefghijklmnop.supabase.co'
-  SUPABASE_ANON_KEY: '',   // ej. 'sb_publishable_...' o 'eyJhbGciOi...'
+  SUPABASE_URL: 'https://lsxewwbzmleekagzmoho.supabase.co',        // ej. 'https://abcdefghijklmnop.supabase.co'
+  SUPABASE_ANON_KEY: 'sb_publishable_dnKtFd5-7aBHAuDT-K5mjQ_Aqk-JQ1U',   // ej. 'sb_publishable_...' o 'eyJhbGciOi...'
 };

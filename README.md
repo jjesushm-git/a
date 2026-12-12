@@ -7,6 +7,8 @@ App web para que los trabajadores marquen su **entrada** y **salida**, con roles
 | Página web (HTML, CSS, JS) | **GitHub Pages** | Sirve archivos estáticos gratis desde un repositorio. No hay que compilar nada. |
 | Base de datos y acceso | **Supabase** (plan Free) | PostgreSQL en la nube con usuarios, contraseñas y reglas de seguridad por fila (RLS), sin escribir un servidor. |
 
+> **¿Primera vez con Supabase?** Sigue el manual en Word **`Manual_Supabase.docx`** (viene en este zip). Explica paso a paso, nombrando cada botón, cómo crear el proyecto, correr el SQL, enlazar tu sitio y probar el QR.
+
 > Si abres la app **sin configurar Supabase**, entra en **modo demo** con datos de ejemplo guardados solo en tu navegador. Sirve para probarla antes de publicarla.
 
 ---
@@ -22,8 +24,13 @@ App web para que los trabajadores marquen su **entrada** y **salida**, con roles
 - **Registros**: filtra por fechas y trabajador; ve jornadas (entrada + salida + horas) o marcajes sueltos; agrega, corrige o borra marcajes (quedan marcados como *ajuste manual* y con quién los hizo).
 - **Descargar CSV** de jornadas (abre bien en Excel, con acentos) y **CSV detallado** de cada marcaje.
 - **Reporte imprimible** con logo, nombre de la empresa, periodo, resumen por trabajador, detalle y líneas de firma. En el diálogo de impresión elige *Guardar como PDF*.
-- **Trabajadores**: activa cuentas nuevas, cambia nombre, número de empleado, rol, o desactiva.
+- **Dentro / fuera en vivo**: en *Registros*, dos tarjetas muestran cuántos trabajadores activos están **dentro ahora** y **fuera ahora**. Se actualizan solas cada 20 segundos; al tocar una tarjeta ves quién está y desde qué hora.
+- **Registro de cada persona**: el nombre de cada trabajador (en las tarjetas, en las tablas y en *Trabajadores*) es un enlace que abre solo su registro, con sus jornadas, marcajes, CSV y reporte.
+- **Trabajadores**: **+ Agregar trabajador** (nombre, correo, número, rol), **Dar de baja** con confirmación, **Reactivar**, y cambiar nombre, número o rol.
+- **Kiosco con QR**: una tableta en la entrada con reloj y lista de nombres; cada quien escanea un QR de un solo uso con su teléfono (ver más abajo).
 - **Empresa**: nombre, zona horaria y **logo** (se sube desde la app).
+
+> Todo lo de administrador está oculto para los trabajadores **y además lo bloquea la base de datos**: si un trabajador intenta llamar esas funciones a mano, el servidor responde que no tiene permiso.
 
 > Un archivo CSV es solo texto y no puede llevar imágenes; por eso el logo va en el reporte imprimible / PDF, y el CSV lleva los datos para Excel.
 
@@ -40,7 +47,8 @@ asistencia/
 ├── js/app.js             Pantallas y lógica
 ├── js/api.js             Conexión con Supabase (y modo demo)
 ├── js/tiempo.js          Fechas, zonas horarias y cálculo de jornadas
-└── supabase/esquema.sql  Tablas, funciones y reglas de seguridad
+├── supabase/esquema.sql  Tablas, funciones y reglas de seguridad
+└── Manual_Supabase.docx  Manual paso a paso para conectar con Supabase
 ```
 
 ---
@@ -123,15 +131,44 @@ Cada vez que cambies un archivo en el repositorio, Pages vuelve a publicar solo.
 1. Abre tu sitio y presiona **Crear cuenta nueva**. **La primera cuenta que se registre queda como administrador**, así que créala tú primero.
 2. Confirma tu correo (si lo dejaste activado) y entra.
 3. Ve a **Empresa**: escribe el nombre, revisa la zona horaria y sube el **logo** → **Guardar**.
-4. Comparte la dirección con tu equipo. Cada quien crea su cuenta y queda **pendiente**.
-5. En **Trabajadores**, activa a cada persona (y ponle su número de empleado si quieres). Puedes hacer administrador a otra persona desde ahí.
-6. Opcional: cuando todos estén registrados, en Supabase → *Authentication → Sign In / Providers* desactiva **Allow new users to sign up**. Para alguien nuevo después, invítalo desde *Authentication → Users → Invite user*; entra pendiente y lo activas en la app.
+4. En **Trabajadores → + Agregar trabajador**, da de alta a cada persona con su **correo**, nombre, número y rol.
+5. Pide a cada quien que abra el sitio y use **Crear cuenta nueva** con **ese mismo correo**: entra **ya activo**, con los datos que pusiste.
+6. Recomendado: enciende **Solo pueden crear cuenta los correos que yo agregue**. Así nadie ajeno puede registrarse. (Si la dejas apagada, quien se registre por su cuenta queda *pendiente* hasta que le des **Activar**.)
+
+## Alta y baja de trabajadores (solo administrador)
+
+- **Alta**: *+ Agregar trabajador* guarda el correo en la lista *Por crear su cuenta*. Cuando esa persona crea su cuenta con ese correo, entra activa. Si el correo ya tenía cuenta, se actualizan sus datos y queda activa. *Quitar* lo borra de la lista.
+- **Baja**: *Dar de baja* pide confirmación. La persona ya no puede marcar (sus QR pendientes se anulan), desaparece del kiosco y de las tarjetas de dentro/fuera, y al entrar solo ve "Tu cuenta fue dada de baja". **Su historial se conserva** para reportes. *Reactivar* le devuelve el acceso.
+- No puedes darte de baja a ti mismo y siempre debe quedar un administrador activo.
+- Para borrar a alguien **con todo su historial**: Supabase → *Authentication → Users → Delete user* (no se puede deshacer).
+- Lo hace la base de datos con la función `agregar_trabajador` y las reglas de la tabla `perfiles`, que revisan que quien lo pide sea administrador activo. **No se usa ninguna llave secreta** y no hace falta ninguna Edge Function.
+
+## Kiosco con reloj y QR
+
+1. En la tableta de la entrada, entra como administrador → **Empresa → Activar este dispositivo como kiosco**. (O en otra computadora *Ver llave para otro dispositivo*, y en la tableta *Usar este dispositivo como pantalla de kiosco* y pegar la llave.)
+2. En **Empresa** enciende **Exigir el QR de la pantalla de la entrada para marcar**.
+3. El trabajador toca su nombre en el kiosco, escanea el QR con la cámara de **su** teléfono (con su sesión abierta) y presiona *Marcar*. El kiosco muestra la confirmación.
+
+**Qué contiene el QR**: solo un enlace a tu sitio con un código al final, por ejemplo `https://tu-usuario.github.io/a/#pase=3f9c2a71b0d84e6aa1c95f2e7d40b8c1`.
+
+**Por qué no se puede falsificar**:
+- El código son 32 caracteres al azar creados por el servidor; no lleva nombre, correo ni hora.
+- Vale **60 segundos** y **una sola vez**, y está ligado a **una persona**: con la sesión de otro, el servidor lo rechaza.
+- Solo un aparato con la **llave del kiosco** (que da el administrador) puede crear códigos.
+- La hora del marcaje la pone el servidor.
+- Límite honesto: si alguien manda por foto su QR y se escanea con el teléfono **del dueño** dentro de esos 60 s, funcionaría. Coloca el kiosco a la vista de un encargado si eso te preocupa.
+- Si la llave del kiosco se filtra: **Empresa → Cambiar llave** y vuelve a activar el kiosco.
 
 ## Uso diario
 
-- **Marcar**: cada trabajador entra con su cuenta (en su teléfono o en una computadora/tableta en la entrada) y presiona el botón.
+- **Marcar**: con QR en el kiosco (o desde el teléfono si no exiges QR).
+- **Quién está**: en **Registros**, las tarjetas *Dentro ahora* / *Fuera ahora*.
 - **Olvidó marcar**: el administrador lo agrega en **Registros → Agregar marcaje**, con una nota del motivo.
-- **Exportar**: en **Registros**, elige fechas → **Descargar CSV** o **Reporte imprimible → Imprimir o guardar PDF**.
+- **Exportar**: en **Registros**, elige fechas (y si quieres, toca el nombre de una persona) → **Descargar CSV** o **Reporte imprimible → Imprimir o guardar PDF**.
+
+## Actualizar desde una versión anterior
+
+Corre otra vez **todo** `supabase/esquema.sql` en el *SQL Editor* de Supabase (se puede correr las veces que quieras; conserva tus datos) y luego sube los archivos nuevos a GitHub **sin borrar tus llaves** de `js/config.js`.
 
 ## Probar en tu computadora
 
@@ -151,8 +188,10 @@ Con `js/config.js` vacío abre el **modo demo**; con tus llaves se conecta a Sup
 - **Alternancia**: entrada → salida → entrada…; no se permiten dos iguales seguidas.
 - **Turno nocturno**: una jornada cuenta para el día de su entrada (22:00 a 06:00 = 8 h el día que entró).
 - **Zona horaria**: `America/Mexico_City` para mostrar horas y cortar los días en reportes; se cambia en *Empresa*.
-- **Altas**: registro abierto con activación por un administrador; el primer registro es administrador.
-- **Bajas**: se desactiva al trabajador y su historial se conserva.
+- **Altas**: el administrador agrega el correo y la persona crea su cuenta con él; el primer registro es administrador.
+- **Bajas**: se desactiva al trabajador (con fecha de baja) y su historial se conserva.
+- **Dentro / fuera**: "dentro" = su último marcaje es una entrada; solo cuenta trabajadores activos; se actualiza cada 20 s (consulta periódica, que funciona en el plan gratis sin configurar nada más).
+- **QR**: 60 segundos, un solo uso.
 - **Sin** ubicación GPS, foto ni cálculo de horas extra o retardos.
 - **Logo**: se guarda en la base de datos, reducido a 600 px de ancho máximo.
 
@@ -168,6 +207,10 @@ Con `js/config.js` vacío abre el **modo demo**; con tus llaves se conecta a Sup
 | Se queda en modo demo | `js/config.js` vacío o no se subió el cambio a GitHub. |
 | "No se encontró tu perfil" | No se corrió `esquema.sql`, o la cuenta se creó antes de correrlo. Corre el SQL y crea la cuenta de nuevo. |
 | El enlace del correo lleva a otra página o a localhost | *Site URL* / *Redirect URLs* no coinciden con tu dirección de GitHub Pages. |
-| "Tu cuenta está pendiente" | Un administrador debe activarla en *Trabajadores*. |
+| "Tu cuenta está pendiente" | Se registró con un correo que no agregaste. Dale *Activar* en *Trabajadores* o corrige el correo. |
+| "Tu correo no está dado de alta" | Está encendido *Solo pueden crear cuenta los correos que yo agregue*. Agrega su correo en *Trabajadores*. |
+| El botón de marcar está gris | Está encendido *Exigir el QR*: hay que escanear el QR del kiosco. |
+| "Ese QR ya venció" / "ya se usó" | Toca el nombre otra vez en el kiosco. |
+| Tarjetas "No se pudo actualizar" | Sin internet, o falta correr el `esquema.sql` nuevo. |
 | Página 404 en GitHub Pages | Pages no está activado, o `index.html` no está en la raíz del repositorio. |
 | No llegan los correos | Límite del correo integrado de Supabase; espera, configura SMTP o desactiva la confirmación. |
